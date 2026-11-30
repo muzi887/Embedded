@@ -1173,6 +1173,130 @@ u8 str_contains(const char *str, const char *substr)
 }
 ```
 
+### 6.1 实机 `rx resync: dropped=1` 的成因（2026-11-30 实机问答）
+
+实机日志片段：
+
+```text
+[08:33:59.851] Received AT OK
+[08:34:02.444] rx resync: dropped=1, available=14
+[08:34:13.450] GPRS is online!
+```
+
+**它是什么**：帧解析器在环形缓冲头部找不到 JSON 起点 `'{'` 时，丢弃 1 个字节、把观察窗口往后挪一格再找一次——字节流的“重新对位”，不是错误，也不丢业务数据。
+
+**为什么会发生（三个前提叠加）**：
+
+1. 透传字节流没有长度头，唯一可靠的分帧锚点就是 `'{'`；`gprs_rx_find_json_start` 只扫前 32 字节（`GPRS_RX_PREFIX_SCAN`，gprs_rx.c:69），找不到就返回 `(u16)-1`；
+2. AT 握手只把缓冲消费到 `"OK"` 末尾（`gprs_rx_consume_at_ok` 末行 `Usart2_RxConsume((ok - s_uart_rx2_frame) + 2)`），`"OK"` 之后的 `\r\n`、以及模组连网过程中吐的 URC 文本都还留在环里——它们里面没有 `'{'`；
+3. 此刻仍在 `AT_OK` 态（LINK 尚未变 1）：`gprs_rx_datas` 先试 `gprs_rx_consume_at_ok()`（搜 `"OK"`）不中，就继续落到 `gprs_rx_take_frame()` 分帧；14 字节里没有 `'{'`，于是走重对齐分支（gprs_rx.c:214~226）。
+
+**三个设计选择的原因**：
+
+- **为什么丢 1 字节，而不是清空环形缓冲**：头部可能已经是真帧的开头（`'{'` 完全可能落在第 1~13 字节），清空会把合法回包一起扔掉；丢 1 字节再扫是“最小损失滑动”，一次只让对齐点挪一格。
+- **为什么 `peek_len > 8` 才丢**：只收到模组前缀（如 `"\r\n4,"` 这么几个字节）时要继续等，别把刚到一半的真帧吃掉；8 字节是“要么前缀里早该出现 `'{'`、要么就是噪声”的经验阈值。
+- **为什么日志只出现一次**：打印限流 `count == 1 || (count % 64) == 0`（gprs_rx.c:222）。`dropped=1` 的含义是“本次上电第 1 次重对齐”，不是“总共只丢了 1 字节”——实际是每调一次丢 1 字节，直到找到 `'{'` 或 `available` 降到 ≤8 为止。
+
+**剩下的残字节去哪了**：
+
+- 停在 ≤8 字节时不再丢，此后真帧到来时它们只作为“前缀”被 `json_offset` 跨过（`GPRS_RX_PREFIX_SCAN = 32` 以内仍能找到 `'{'`，只是 `prefix` 数值变大）；
+- 本例更直接：08:34:16 发 putVersion 时 `gprs_send_datas` 调 `gprs_rx_frame_reset()`（gprs_rx.c:83）里的 `Usart2_RxClear()` 把残字节一并清空，所以 08:34:18 的帧是干净的 `prefix=2, expected=172, available=172`。
+
+**健康还是病态怎么判**：
+
+- 健康：每轮上电 `dropped` 只有个位数，随后的 `rx frame ready` 前缀稳定（本例 `prefix=2`），帧长与 JSON 长度对得上；
+- 病态：`dropped` 持续增长到几百上千（波特率/前缀假设不对，或模组在狂吐 URC），或出现 `rx ring overflow: total=N, resync`（那是 4096B 环形缓冲真的溢出了，走的是 gprs_rx.c:195~203 另一条路径）。
+
+**跨轮次证据（2026-11-30 10:35 三轮）**：第 1 轮 `AT OK` 之后出现一次 `rx resync: dropped=1, available=14`（`round 28`）；第 2、3 轮模组未被复位（上电 PC5 即为 1，`Gprs4G_Init` 的条件脉冲跳过），`Received AT OK` 之后直接 `GPRS is online!`，**没有**任何重对齐打印。⇒ 残字节只来自“模组刚启动吐 URC”那一次，不是稳态现象。
+
+### 6.2 上下行报文前缀 `topic,` 与长度对账（2026-11-30 实机日志逐行）
+
+实机一次 putVersion 往返（同一秒内上下行各一帧）：
+
+```text
+上行 gprs_tx.c:175  cJSON: 172, 7,{"id":"1795998925000","ver":"v1.0","ts":1795998925000,...}
+下行 gprs_rx.c      rx frame ready: prefix=2, expected=172, available=172, offset=0
+                    rx json: {"id":"1795998925000","productKey":"pk001",... ,"upgrade":0}}}
+```
+
+**`7,` / `4,` 是模组透传层的“主题号前缀”**，不属于 JSON：上行发送用 `sprintf(json_str, "%d,{...}", 7, ...)`（gprs_tx.c:115/134/154 三处固定填 7 = OTA 主题），下行回包由模组补上对应主题号（本机实测为 `4,`）。
+
+**长度对账（172 出现的两次是巧合相等，不是同一帧）**：
+
+| 方向 | 组成 | 字节数 |
+|---|---|---|
+| 上行 | `"7,"` 2B + JSON 170B | 172（`strlen(json_str)`，gprs_tx.c:174） |
+| 下行 | `"4,"` 2B（= `prefix`）+ JSON 170B | 172（`expected = json_offset + json_len`） |
+
+两边 JSON 都是 putVersion 单参数信封，字段名与值长度刻意接近，所以恰好都算出 170B——换 `getFirmware`（带 offset）或平台回 `size/blocks/upgrade` 时两边长度就会不等。`offset=0` 是 `frame_offset`，只对 `getFirmware` 固件帧有意义（表示块在帧内的起始位置），JSON 回包恒为 0。
+
+### 6.3 实机 `cjson_upgrade` 判定链（NO_UPDATE 现场）
+
+```text
+[1/3] platform upgrade = 0   (not allowed: UpdateHardware=0 or fw not bound/loaded)
+[2/3] ver->valuestring = 261016   (target version)
+[3/3] OTA_Info.OTA_ver = V1.0.0   (running version, differs from target)
+size=0
+DECISION = NO_UPDATE (platform upgrade=0, upgrade not allowed)
+```
+
+判定是**两条件与**（gprs_rx.c:505 `if (upgrade_flag && !version_same)`），打印成 3 行是为了现场定位：
+
+- `[1/3]` = `paras.upgrade != 0`，平台放行标志。实测 0 → 平台侧 `UpdateHardware=0` 或固件未绑定/未加载；
+- `[2/3]`、`[3/3]` = 版本闸：`strcmp(OTA_Info.OTA_ver, ver->valuestring)`。本机 `V1.0.0` ≠ 平台目标 `261016` → 闸“命中不同”，但被 `[1/3]` 一票否决；
+- `size=0` = 平台没下发固件长度，`size>0` 且 `≤200KB` 才会进入包数换算（:514）；`blocks` 字段设备不使用（总包数由 size/512 自算）。
+
+**现场要注意的一点**：平台目标版本 `261016` 与本机上报格式 `V1.0.0` 不同源（像是固件 ID/构建号）。版本闸是纯字符串比较，一旦平台把 `upgrade` 置 1，设备会立即判定“版本不同”并开始下载；而装完新固件上报的仍是 `V1.0.0`，与 `261016` 依旧不等 → **存在每次上电都判“需升级”的重复下载风险**。推进到下载联测前，建议平台把目标版本字段填成与设备上报一致的 `Vx.y.z`。
+
+### 6.4 三轮对照：模组会话跨 MCU 复位保持（2026-11-30 10:35 实机）
+
+联测版把循环顶的 `WDG_Feed()` 注释掉，MCU 每轮被 IWDG 咬复位，但 4G 模组不掉线。三轮日志在 GPRS 侧留下三处差异，全部指向同一件事：
+
+| 轮次 | 起始打印 | AT 重发 | 上线 | 下行帧 | `resync` |
+|---|---|---|---|---|---|
+| 第 1 轮 | `wdg reset cause=0` | 15 条（≈4.3s） | `round 83`（≈13.5s） | `prefix=2, expected=172` | 1 次（`round 28`） |
+| 第 2 轮 | `wdg reset cause=1` | 1 条 | `round 2~3`（<0.5s） | `prefix=2, expected=172` | 0 |
+| 第 3 轮 | `wdg reset cause=1` | 1 条 | `round 2~3` | `prefix=2, expected=172` | 0 |
+
+- **模组不复位**：`Gprs4G_Init()` 的 PA1 脉冲受 `GPRS_LINK_STATUS` 门控（4G.c:63~72），LINK=1 时连 500ms 脉冲都不发。MCU 复位只重启 STM32，MQTT 会话由模组自己维持——这就是“首轮 15 条 AT、后续 1 条 AT”的唯一原因，不是状态机记了状态。
+- **帧长换算稳定**：三轮 `expected=172`、`prefix=2` 一字不差，`gprs_rx_expected_len` 与主题号前缀（上行 `7,` / 下行 `4,`）不随复位漂移。
+- **重对齐只属启动期**：见 §6.1 的跨轮次证据。
+
+> 什么时候会退化成“每轮都慢”：模组被断电、或复位瞬间 PC5 恰好读成 0，`Gprs4G_Init` 就会真的打 500ms 脉冲，那一轮又回到首轮时序（注网 10s 级，AT 重发十几条）。
+
+### 6.5 下载全通实测：144 包 / 73,492 字节（2026-11-30 11:09 `log2.txt`）
+
+平台把 `upgrade` 置 1、`size` 填成 73492 之后，同一份验证 main 一次跑完了整个下载：**144 个包、57 秒、零错误写入 A2，并向平台回报 success**。§7 的数据流由此从预判变成实测。
+
+| 时刻 | 事件 | 日志行 |
+|---|---|---|
+| 11:09:38.3 | 上电 `cause=0`，`round 82` 上线 | 2 / 267 |
+| 11:09:39.7 | `DECISION = START_UPDATE (upgrade=1 and version differs)` | 695 |
+| 11:09:39.8 | `upgrade is start -- size = 73492 bytes, count = 144 packets, last = 276 bytes` | 693 |
+| 11:09:40.1 | 第 0 包 `write A2 zone-- 0 --` → `request next data --` | 781 |
+| 11:10:36.6 | 末包 `Offset = 143, size = 276` → `write A2 zone-- 143 --` → `OTA_size = 73492` | 5647~5650 |
+| 11:10:36.6 | `otaError success / OTA IS OK` → `update is ok` → `ready to restart` | 5653~5656 |
+| 11:10:36.9 | `A2 head: 50 d4 00 20 29 b2 01 08 …` | 5657 |
+| 11:10:37 | `eeprom: flag=a2a2a2a2 size=73492 ver=261020` | 5658 |
+| 11:10:38.5 | `NVIC_SystemReset()` 后重跑：`OTA_ver = 261020`、`cause=0` | 5661 |
+
+四条读数：
+
+1. **节奏对得上**：144 包 57 秒，≈0.4s/包，与每包 `delay_ms` 的发包节拍加平台往返一致，中途没有卡包重试。
+2. **A2 头是合法向量表**：`50 d4 00 20` → SP = 0x2000D450（落在 20KB SRAM 内），`29 b2 01 08` → Reset = 0x0801B229（末位 1 = Thumb）。镜像没错位、不是空片。
+3. **四道闸门零报错**：全日志没有 `packet offset mismatch` / `download data error` / `download size mismatch` / `too short`；末包 `s_dl_written_bytes == OtaParas.size` 成立才会写 `flag`（gprs_rx.c:656~692），落成 `a2a2a2a2` 即反证 144 包全部写入。
+4. **日志缺口是采集侧的，不是设备跳块**：块序号 `88` 之后直接 `137`、`lcd round` 从 `2233` 跳到 `3113`（约 20 秒），是联测时手动关闭串口造成的丢段。判据：真跳块的话序号闸会打 `packet offset mismatch: got 137, expect 89`、累计闸会打 `size mismatch`、`flag` 也落不成 A2 —— 一条都没有。**这一段不必再当异常追。**
+
+收尾那行 `eeprom: … ver=261020OTA_ver = …` 粘在一起，是 `NVIC_SystemReset()` 打断了上一个 `\r\n` 的发送、新一次上电的 `OTA_ver`（只用 `\n`）接了进来；与 §6.1 的 `鉕` 同源，属物理断帧，不是拼写问题。
+
+**下载跑通后暴露的三个遗留**（都不在本节代码内，记录备阶段 11 处理）：
+
+| # | 现象 | 根因 | 归属 |
+|---|---|---|---|
+| 1 | 下载完复位重跑，停在 `HANDLE_REPLY` 空转，既不安装也不重下 | 验证 main 没有安装分支；重启后 `cjson_pub_version` 因 `flag≠A1` 报 `v0.0.0`（gprs_rx.c:716~719，注释已写明“待安装期间 OTA_ver 是目标版本”），平台据此重推 `upgrade=1`；而 `cjson_upgrade` 拿 `OTA_Info.OTA_ver`(=261020) 与目标 261020 比 → `version_same=1` → `NO_UPDATE`（gprs_rx.c:505/546） | **main 安装分支（阶段 11）**：必须在版本闸之前判 `flag==A2` 直接安装，装完把 flag 改回 A1 再上报 |
+| 2 | 复位后 `cause=0`，看着像上电 | `NVIC_SystemReset()` 读回来也是 0（L5661），与上电不可区分 | 判据订正：`cause=1` 才能确定 IWDG；`0` 只能记“上电或软件复位” |
+| 3 | 热启动 `GPRS is online!` 已打印，`alive` 行却一直 `online=0` | `g_gprs_online` 只在 `EXTI9_5_IRQHandler` 的边沿置 1（4G.c:83）；热启动 PC5 早已为高、没有跳变 → 不触发。main 判上线用的是电平 `GPRS_LINK_STATUS`，所以流程没受影响 | 后续任何依赖 `g_gprs_online` 的掉线判断，热启动后都会误判；判活建议统一用电平，或启动时补读一次 |
+
 ## 7. 数据流（一次完整 OTA 下载）
 
 ```text
@@ -1323,9 +1447,15 @@ int main(void)
 3. **假固件包下载写 A2 并回读**：平台绑定一份任意固件（版本号 ≠ 本机 OTA_ver）→
    每包 `write A2 zone-- offset --` + 进度条推进 → 末包 `OTA_size = ...` →
    `A2 head:` 16 字节与平台固件文件头比对 → `eeprom: flag=a2a2a2a2 size=... ver=...`；
+   ✅ **2026-11-30 11:09 实测通过**：73492 B / 144 包 / 57 秒、零闸门报错，A2 头为合法向量表（§6.5）；
 4. **异常路径人工观察**：下载中途拔天线/关服务器 → `link lost`（正式 main 才有预算逻辑，
    本阶段只观察 rx 停止推进）；构造坏包平台回包 → `rx error: -4x`；
-5. **看门狗**：全程无复位（下载循环每圈一喂、发包节奏内部 delay 均 <2.12s）。
+5. **看门狗**：正常路径全程无复位（下载循环每圈一喂、发包节奏内部 delay 均 <2.12s）。
+   11:09 那轮下载 57 秒 / 144 包全程没有 `cause=1`，是正向样本（§6.5）。
+   2026-11-30 做过一次反向验证：注释掉循环顶 `WDG_Feed()` → `GPRS is online!` 之后约 3.2~3.5s
+   复位，重启打印 `wdg reset cause=1`。注意 `WAIT_NET` / `AT_OK` 两态由 `s_WaitFeed(300/200)`
+   喂狗，所以**不会在握手/注网阶段咬**，只会在进入 `ONLINE` / `HANDLE_REPLY` 之后咬——这一点
+   会让“复位周期”看起来比 3.18s 长（首轮 21s、后续轮 3.6s），不是窗口变了（§6.4）。
 
 ## 9. 落盘前提与跨文档联动
 
@@ -1357,5 +1487,6 @@ int main(void)
 | 文件 | 改动 |
 |---|---|
 | 《Main重构.md》§4 | 占位接口逐名核对——本文全部定案（`gprs_rx_datas/At_init/cjson_pub_version/gprs_rx_defer_pending/gprs_download_pending/gprs_resend_last_request/gprs_download_context_reset/OTA_RX_*` 与占位一致，无需改写）；GPRS 落盘后 main 即可编译 |
+| 《上电版本询问链路实现解读.md》§11 | 由“预判”改写为 START_UPDATE 实测（§6.5 的下载时间线与“装不了也不重下”分析已同步） |
 | 《模块迁移顺序.md》 | 阶段 10 行指向本文档（本次同步更新） |
 | Keil 工程 | 新增分组：HARDWARE/GPRS（gprs_tx.c/gprs_rx.c）、HARDWARE/MALLOC、HARDWARE/CRC16、HARDWARE/cJSON、HARDWARE/DS1302；gprs.h 头文件路径加入 Include Paths |

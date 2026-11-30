@@ -73,13 +73,13 @@ void Reg_ReadOtaInfo(void)
         g_ota_lcd_err  = OTA_ERR_EEPROM;                /* main 在 LCD 就绪后提示「存储异常」 */
         g_ota_lcd_hold = 0;                             /* 持久性错误：只显示不等待 */
         sprintf((char *)OTA_Info.OTA_ver, "v0.0.0");    /* 首参转 char*：OTA_ver 是 u8 数组，消除 #167-D 符号性告警 */
-        printf("24C02 check fail: OTA disabled, run A1 (OTA_ver = %s)\n", OTA_Info.OTA_ver);
+        printf("24C02 check fail: OTA disabled, run A1 (OTA_ver = %s)\r\n", OTA_Info.OTA_ver);
         return;   /* 故障分支到此为止：不读 24C02，MQTT 键保持兜底值 */
     }
 
     /* OK 或 FRESH（播种后）都到这里：读状态块 + 取 MQTT 身份 */
     AT24CXX_Read(OTA_ADDR, (u8 *)&OTA_Info, OTA_INFOCB_SIZE);   /* 整块读入 RAM 副本 */
-    printf("OTA_ver = %s,%x,%d\n", OTA_Info.OTA_ver, OTA_Info.OTA_flag, OTA_Info.UPDATE_flag);
+    printf("OTA_ver = %s,%x,%d\r\n", OTA_Info.OTA_ver, OTA_Info.OTA_flag, OTA_Info.UPDATE_flag);
     Reg_ReadMqttKeys();   /* 同时取出 platform 需要的 productKey / deviceKey */
 }
 
