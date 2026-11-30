@@ -336,7 +336,7 @@
               <Define>STM32F10X_HD,USE_STDPERIPH_DRIVER
 </Define>
               <Undefine></Undefine>
-              <IncludePath>..\CORE;..\STM32F10x_FWLib\inc;..\STM32F10x_FWLib\src;..\SYSTEM\delay;..\SYSTEM\sys;..\USER;..\HARDWARE\LED;..\HARDWARE\USART;..\HARDWARE\STMFLASH;..\HARDWARE\IIC;..\HARDWARE\24CXX;..\HARDWARE\REG;..\HARDWARE\4G;..\HARDWARE\LCD;..\HARDWARE\WDG;..\HARDWARE\BOOT</IncludePath>
+              <IncludePath>..\CORE;..\STM32F10x_FWLib\inc;..\STM32F10x_FWLib\src;..\SYSTEM\delay;..\SYSTEM\sys;..\USER;..\HARDWARE\LED;..\HARDWARE\USART;..\HARDWARE\STMFLASH;..\HARDWARE\IIC;..\HARDWARE\24CXX;..\HARDWARE\REG;..\HARDWARE\4G;..\HARDWARE\LCD;..\HARDWARE\WDG;..\HARDWARE\BOOT;..\HARDWARE\MALLOC;..\HARDWARE\cJSON;..\HARDWARE\DS1302;..\..\qibiji_boot\HARDWARE\CRC16;..\HARDWARE\GPRS</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -839,6 +839,61 @@
               <FileName>ota_copy.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\HARDWARE\BOOT\ota_copy.c</FilePath>
+            </File>
+            <File>
+              <FileName>mymalloc.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\HARDWARE\MALLOC\mymalloc.c</FilePath>
+            </File>
+            <File>
+              <FileName>mymalloc.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\HARDWARE\MALLOC\mymalloc.h</FilePath>
+            </File>
+            <File>
+              <FileName>cJSON.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\HARDWARE\cJSON\cJSON.c</FilePath>
+            </File>
+            <File>
+              <FileName>cJSON.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\HARDWARE\cJSON\cJSON.h</FilePath>
+            </File>
+            <File>
+              <FileName>ds1302.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\HARDWARE\DS1302\ds1302.c</FilePath>
+            </File>
+            <File>
+              <FileName>ds1302.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\HARDWARE\DS1302\ds1302.h</FilePath>
+            </File>
+            <File>
+              <FileName>crc16.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\HARDWARE\CRC\crc16.c</FilePath>
+            </File>
+            <File>
+              <FileName>crc16.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\HARDWARE\CRC\crc16.h</FilePath>
+            </File>
+            <File>
+              <FileName>gprs.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\HARDWARE\GPRS\gprs.h</FilePath>
+            </File>
+            <File>
+              <FileName>gprs_rx.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\HARDWARE\GPRS\gprs_rx.c</FilePath>
+            </File>
+            <File>
+              <FileName>gprs_tx.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\HARDWARE\GPRS\gprs_tx.c</FilePath>
             </File>
           </Files>
         </Group>

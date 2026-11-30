@@ -15,9 +15,12 @@
 #include "cJSON.h"
 #include "ds1302.h"
 #include <string.h>
+#include "crc16.h"
+#include "main.h"
 
 static u32 blink_cnt = 0;     /* PD14 心跳计数 */
 static u32 s_loop_cnt = 0;    /* 主循环心跳计数 */
+u8 g_ota_state = OTA_STATE_WAIT_NET;   /* OTA 状态机当前状态（main.h 5 态之一） */
 
 // /* 分片等待：长延时切成 ≤1s 片，每片喂一次狗（单段 3s 必超 2.12s 最坏窗口） */
 // static void s_WaitFeed(u16 ms)
@@ -34,6 +37,7 @@ int main(void)
   char  *printed;        /* cJSON 打印缓冲（池内存，>256B 时走 realloc 修正路径） */
   cJSON *root, *parsed, *item;
   char   t[7];           /* DS1302 日历：秒/分/时/日/月/周/年（十进制） */
+  char   crcvec[] = "123456789";   /* CRC-16/CCITT-FALSE 标准测试向量 */
 
   delay_init();          /* SysTick 延时初始化（按 72MHz 系统时钟配节拍） */
   NVIC_Configuration();  /* 中断分组 2：2 位抢占优先级 + 2 位响应优先级 */
@@ -103,6 +107,11 @@ int main(void)
   ds1302_dataread(t);
   printf("rtc: 20%02d-%02d-%02d %02d:%02d:%02d week%d\r\n",
           t[6], t[4], t[3], t[2], t[1], t[0], t[5]);
+
+  /* ⑤ CRC16：标准向量 "123456789" → 0x29B1（CRC-16/CCITT-FALSE 的标准 check 值，
+      算法正确性的权威比对——与平台侧一致即通过） */
+  printf("crc16 vector:  %s\r\n",
+          (CRC16_CCITT_FALSE((u8 *)crcvec, 9) == 0x29B1) ? "PASS" : "FAIL");
 
   while (1)
   {

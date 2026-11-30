@@ -19,13 +19,13 @@
 >   `ST32_A2_SADDR` 等分区宏按阶段 4 定案从 `flash_layout.h` 取
 > - **阶段 9 叶子（cJSON / mymalloc / DS1302）随本阶段入库**，定案三处修订（cJSON realloc
 >   钩子对齐内存池、malloc.c 改名 mymalloc.c、DS1302 宏改名/static 化），详见《叶子模块重构.md》；
->   CRC16 仍原样入库（清单见 §9 附录）
+>   CRC16 清理死代码后入库（只留 CRC16_CCITT_FALSE，见《叶子模块重构.md》§5，清单见 §9 附录）
 > - 本文档只生成/修订 md，不改任何 `.c/.h` 工程文件
 
 ## 0. 注释风格约定
 
-与《BOOT模块重构.md》§0 完全一致（全覆盖、全部新写、函数头 `//` 块、行内注、关键坑位警示、
-文件内分组），不再重复。gprs_rx.c 现存注释已是新风格（此前轮次重写过），保持并补齐缺头注释。
+与《BOOT模块重构.md》§0 完全一致（全覆盖、全部新写、函数头**一行** `/* */` 注释、行内注、
+关键坑位警示、文件内分组），不再重复。gprs_rx.c 现存注释已是新风格（此前轮次重写过），保持并补齐缺头注释。
 
 ## 1. 模块结构与信源判定
 
@@ -35,7 +35,7 @@
 | `gprs_tx.c` | 迁移 | 时间戳/消息 id/信封组装/在途请求缓存，全是活代码 |
 | `gprs_rx.c` | 迁移 | OTA 接收核心：取帧/解析/写 A2/状态块落盘 |
 | `gprs_AT.c` | **不迁移（死文件）** | 不在 Keil 工程内（map 无 `gprs_at.o`）；`handleAT` 写不存在的 `CParas.clientid` 成员、引用未定义的 `xinhao/ccid/order` 数组——脱离工程后已与结构体定义脱节，编译必炸。其唯一活能力（发 AT）由 gprs_tx.c 的 `At_init()` 承担；AT 应答识别由 gprs_rx.c 的 `gprs_rx_consume_at_ok()` 承担 |
-| `HARDWARE/CRC16/crc16.c/h` | 原样入库（阶段 9 叶子） | `CRC16_CCITT_FALSE`，固件块校验 |
+| `HARDWARE/CRC16/crc16.c/h` | 入库 + 清理（阶段 9 叶子） | `CRC16_CCITT_FALSE` 固件块校验；删零调用的 `crc16()`（Modbus 查表）/`CharToInt` 与两张 256B 查表（见《叶子模块重构.md》§5） |
 | `HARDWARE/cJSON/cJSON.c/h` | 入库 + realloc 钩子补丁（阶段 9 叶子） | 内存钩子已挂 mymalloc；realloc 仍指标准库，须改 `myrealloc`（见《叶子模块重构.md》§3） |
 | `HARDWARE/MALLOC/malloc.c + mymalloc.h` | 入库 + 改名 `mymalloc.c`（阶段 9 叶子） | cJSON 的内存池；文件名与头文件对齐，内部 static 化（见《叶子模块重构.md》§2） |
 | `HARDWARE/DS1302/ds1302.c + ds1302.h` | 入库 + 清理（阶段 9 叶子） | gprs_tx 时间戳唯一数据源；宏改名 + static 化（见《叶子模块重构.md》§4） |
@@ -88,104 +88,104 @@
 #define __GPRS_H
 
 #include "stm32f10x.h"
-#include "cJSON.h"      // 阶段 9 叶子：JSON 解析（内存钩子挂 mymalloc）
-#include "mymalloc.h"   // cJSON 的内存池
-#include "reg.h"        // OTA_Info / OTA_A*_FLAG / OTA_ADDR / OTA_OFF_* / g_mqtt_*（REG 属主）
-#include "main.h"       // OTA_STATE_* / g_ota_state（gprs_rx 握手窗口判定用）
-#include "4G.h"         // GPRS_LINK_STATUS：联网电平宏
-#include "stmflash.h"   // Flash_Write：固件块写 A2
-#include "24cxx.h"      // AT24CXX_Write / AT24CXX_OK：OTA 状态块落盘
-#include "ds1302.h"     // ds1302_dataread：时间戳源（gprs_tx 组信封 ts）
+#include "cJSON.h"      /* 阶段 9 叶子：JSON 解析（内存钩子挂 mymalloc） */
+#include "mymalloc.h"   /* cJSON 的内存池 */
+#include "reg.h"        /* OTA_Info / OTA_A*_FLAG / OTA_ADDR / OTA_OFF_* / g_mqtt_*（REG 属主） */
+#include "main.h"       /* OTA_STATE_* / g_ota_state（gprs_rx 握手窗口判定用） */
+#include "4G.h"         /* GPRS_LINK_STATUS：联网电平宏 */
+#include "stmflash.h"   /* Flash_Write：固件块写 A2 */
+#include "24cxx.h"      /* AT24CXX_Write / AT24CXX_OK：OTA 状态块落盘 */
+#include "ds1302.h"     /* ds1302_dataread：时间戳源（gprs_tx 组信封 ts） */
 #include <string.h>
 #include <stdlib.h>
 
 /* ---- 报文类型（发送侧 switch 用）：OTACode 的取值在 pub_* 函数内填写 ---- */
-#define SVERSION  5    // 版本号上报（OTACode = putVersion）
-#define UPGRADE   4    // 请求固件块（OTACode = getFirmware）
-#define PUTERROR  6    // OTA 结果回报（OTACode = otaError）
+#define SVERSION  5    /* 版本号上报（OTACode = putVersion） */
+#define UPGRADE   4    /* 请求固件块（OTACode = getFirmware） */
+#define PUTERROR  6    /* OTA 结果回报（OTACode = otaError） */
 /* REPLAY/ENQUIRY/SETTINH/WARNING/Topic_* 删除：无发送路径的遗留类型/主题宏（§2.5） */
 
-#define BYTESIZE  512  // 固件分包大小（字节/包）
+#define BYTESIZE  512  /* 固件分包大小（字节/包） */
 
 /* 信封字段长度（含 '\0'）：bts/boffset 删除——ts 已是 int64_t、offset 已是 u16（§2.5） */
-#define bid          16    // id（13 位毫秒时间戳字符串）
-#define bver         16    // 协议版本（固定 "v1.0"）
-#define bproductKey  32    // 产品标识（24C02 MQTT 键，与 A1 应用同源）
-#define bdeviceKey   32    // 设备标识（同上）
-#define btype        8     // 报文大类（固定 "OTA"）
-#define bOTACode     16    // 具体命令码
-#define bversion     16    // 固件版本串
-#define bcode        8     // 结果码（putError）
-#define bmessage     32    // 结果消息（putError）
+#define bid          16    /* id（13 位毫秒时间戳字符串） */
+#define bver         16    /* 协议版本（固定 "v1.0"） */
+#define bproductKey  32    /* 产品标识（24C02 MQTT 键，与 A1 应用同源） */
+#define bdeviceKey   32    /* 设备标识（同上） */
+#define btype        8     /* 报文大类（固定 "OTA"） */
+#define bOTACode     16    /* 具体命令码 */
+#define bversion     16    /* 固件版本串 */
+#define bcode        8     /* 结果码（putError） */
+#define bmessage     32    /* 结果消息（putError） */
 
 /* ---- gprs_rx_datas() 返回码：前缀改 OTA_RX_，数值与 boot 版 GPRS_RX_* 一一对应 ----
    非负值：状态机迁移信号（main 按名判定）；负值：透传的错误码，由 main 计数。
    删除 MQTTCID_OK / NET_ONLINE / JSON_MIN / JSON_MAX，见 §2.5。 */
-#define OTA_RX_RET_PARSE_FAILED          0    // 帧无效 / JSON 解析失败（main 按超时计）
-#define OTA_RX_RET_NO_UPDATE             1    // 平台判定无需升级
-#define OTA_RX_RET_START_UPDATE          2    // 开始升级（size/ver 已填 OtaParas）
-#define OTA_RX_RET_DOWNLOAD_DONE         3    // 全部包收完且收尾校验通过
-#define OTA_RX_RET_DOWNLOAD_CONTINUE     4    // 一包写完，继续下一包
-#define OTA_RX_RET_AT_OK                 5    // AT 握手应答（仅 WAIT_NET/AT_OK 态产出）
-#define OTA_RX_RET_NO_DATA            -100    // 本轮无数据（常态返回）
+#define OTA_RX_RET_PARSE_FAILED          0    /* 帧无效 / JSON 解析失败（main 按超时计） */
+#define OTA_RX_RET_NO_UPDATE             1    /* 平台判定无需升级 */
+#define OTA_RX_RET_START_UPDATE          2    /* 开始升级（size/ver 已填 OtaParas） */
+#define OTA_RX_RET_DOWNLOAD_DONE         3    /* 全部包收完且收尾校验通过 */
+#define OTA_RX_RET_DOWNLOAD_CONTINUE     4    /* 一包写完，继续下一包 */
+#define OTA_RX_RET_AT_OK                 5    /* AT 握手应答（仅 WAIT_NET/AT_OK 态产出） */
+#define OTA_RX_RET_NO_DATA            -100    /* 本轮无数据（常态返回） */
 
 /* 负值错误码：cjson_upgrade / cjson_download_reply 透传 */
-#define OTA_RX_ERR_CRC_RETRY_EXCEEDED  -19   // CRC 连续失败重发已到上限（5 次）
-#define OTA_RX_ERR_EEPROM_WRITE        -20   // 状态块落盘失败
-#define OTA_RX_ERR_PACKET_SHORT        -42   // 帧比声明的包长短
-#define OTA_RX_ERR_PACKET_SIZE         -43   // 单包长度非法（0 或超过 512）
-#define OTA_RX_ERR_LENGTH_OVERFLOW     -44   // 累计写入将越过协议声明的固件大小
-#define OTA_RX_ERR_SEQ_RETRY_EXCEEDED  -45   // 包序号不符重发超限（重复/乱序包）
+#define OTA_RX_ERR_CRC_RETRY_EXCEEDED  -19   /* CRC 连续失败重发已到上限（5 次） */
+#define OTA_RX_ERR_EEPROM_WRITE        -20   /* 状态块落盘失败 */
+#define OTA_RX_ERR_PACKET_SHORT        -42   /* 帧比声明的包长短 */
+#define OTA_RX_ERR_PACKET_SIZE         -43   /* 单包长度非法（0 或超过 512） */
+#define OTA_RX_ERR_LENGTH_OVERFLOW     -44   /* 累计写入将越过协议声明的固件大小 */
+#define OTA_RX_ERR_SEQ_RETRY_EXCEEDED  -45   /* 包序号不符重发超限（重复/乱序包） */
 
 /* putVersion 回包解析出的固件信息：升级全程的依据（包数换算/收尾校验） */
 typedef struct {
-    u32  size;              // 固件总字节数（平台声明）
-    char ver[32];           // 固件版本号（末包写入 OTA_ver 落盘）
-    char signMethod[16];    // 签名方法（协议保留字段，当前未用）
-    char dProtocol[16];     // 传输协议（协议保留字段，当前未用）
-    u32  streamId;          // MQTT 传输流标识（协议保留字段，当前未用）
-    u16  count;             // 总包数（按 512 字节/包向上取整）
-    u16  remaining;         // 末包实际字节数
+    u32  size;              /* 固件总字节数（平台声明） */
+    char ver[32];           /* 固件版本号（末包写入 OTA_ver 落盘） */
+    char signMethod[16];    /* 签名方法（协议保留字段，当前未用） */
+    char dProtocol[16];     /* 传输协议（协议保留字段，当前未用） */
+    u32  streamId;          /* MQTT 传输流标识（协议保留字段，当前未用） */
+    u16  count;             /* 总包数（按 512 字节/包向上取整） */
+    u16  remaining;         /* 末包实际字节数 */
 } OtaPara;
 
 /* 发送信封字段容器：pub_* 函数填写，gprs_send_datas 组包发送，resend 缓存整份 */
 typedef struct {
-    char id[bid];               // 消息 id（13 位毫秒时间戳，每次发送/重发刷新）
-    char ver[bver];             // 协议版本
-    int64_t ts;                 // 13 位 Unix 毫秒时间戳（每次发送/重发刷新）
+    char id[bid];               /* 消息 id（13 位毫秒时间戳，每次发送/重发刷新） */
+    char ver[bver];             /* 协议版本 */
+    int64_t ts;                 /* 13 位 Unix 毫秒时间戳（每次发送/重发刷新） */
     char productKey[bproductKey];
     char deviceKey[bdeviceKey];
-    char type[btype];           // 固定 "OTA"
-    char OTACode[bOTACode];     // putVersion / getFirmware / otaError
-    char version[bversion];     // 上报的已安装版本
-    char code[bcode];           // putError 结果码
-    char message[bmessage];     // putError 结果消息
-    u16 offset;                 // 固件块序号（getFirmware 用）
+    char type[btype];           /* 固定 "OTA" */
+    char OTACode[bOTACode];     /* putVersion / getFirmware / otaError */
+    char version[bversion];     /* 上报的已安装版本 */
+    char code[bcode];           /* putError 结果码 */
+    char message[bmessage];     /* putError 结果消息 */
+    u16 offset;                 /* 固件块序号（getFirmware 用） */
 } CJsonPara;
 
-extern OtaPara    OtaParas;   // 固件信息（rx 填写，download_reply 消费）
-extern CJsonPara  CParas;     // 发送信封（tx 组包消费）
+extern OtaPara    OtaParas;   /* 固件信息（rx 填写，download_reply 消费） */
+extern CJsonPara  CParas;     /* 发送信封（tx 组包消费） */
 
 /* ---- 接收（gprs_rx.c） ---- */
-int  gprs_rx_datas(void);                // 每轮取一个完整帧并分派处理，返回 OTA_RX_*
-void gprs_rx_frame_reset(void);          // 丢弃未完成帧：清环形缓冲 + 复位等待状态
-u8   gprs_rx_defer_pending(void);        // 掉线窗口是否暂存了 putVersion 回包
-u8   gprs_download_pending(void);        // 是否有一轮下载在途（收到过包且未收尾）
-void gprs_download_context_reset(void);  // 清零下载上下文（写指针/序号/重试计数/暂存回包）
-int  cjson_upgrade(cJSON *root);         // putVersion 回包处理：升级判定 + 包数换算
-u8   cjson_download_reply(cJSON *root, char *message, u16 message_len);  // 固件块处理
-char *find_json_end_by_bracket_matching(char *start, u16 max_len);       // JSON 括号匹配
-u8   str_contains(const char *str, const char *substr);                  // 子串检查
+int  gprs_rx_datas(void);                /* 每轮取一个完整帧并分派处理，返回 OTA_RX_* */
+void gprs_rx_frame_reset(void);          /* 丢弃未完成帧：清环形缓冲 + 复位等待状态 */
+u8   gprs_rx_defer_pending(void);        /* 掉线窗口是否暂存了 putVersion 回包 */
+u8   gprs_download_pending(void);        /* 是否有一轮下载在途（收到过包且未收尾） */
+void gprs_download_context_reset(void);  /* 清零下载上下文（写指针/序号/重试计数/暂存回包） */
+int  cjson_upgrade(cJSON *root);         /* putVersion 回包处理：升级判定 + 包数换算 */
+int  cjson_download_reply(cJSON *root, char *message, u16 message_len);  /* 固件块处理：1/0/负值错误码，int 才装得下负值 */
+char *find_json_end_by_bracket_matching(char *start, u16 max_len);       /* JSON 括号匹配 */
+u8   str_contains(const char *str, const char *substr);                  /* 子串检查 */
 
 /* ---- 发送（gprs_tx.c） ---- */
-void At_init(void);                      // 发 AT 握手命令（等网阶段周期调用）
-void cjson_pub_version(void);            // 上报已安装版本（putVersion）
-void cjson_pub_getbin(u16 offset);       // 请求固件块（getFirmware）
-void cjson_pub_putError(void);           // OTA 结果回报（otaError）
-void gprs_send_datas(u8 sta, CJsonPara para);  // 信封组包 + id/ts 刷新 + 缓存 + 发送
-int  gprs_resend_last_request(void);     // 重发最近一次缓存请求（无缓存返回 0）
-int64_t gprs_unix_ms_now(void);          // 13 位 Unix 毫秒时间戳（DS1302 日历推出）
-void gprs_next_msg_id(char *buf, u16 buflen);  // 生成本次发送的消息 id（保证递增不重复）
+void At_init(void);                      /* 发 AT 握手命令（等网阶段周期调用） */
+void cjson_pub_version(void);            /* 上报已安装版本（putVersion） */
+void cjson_pub_getbin(u16 offset);       /* 请求固件块（getFirmware） */
+void cjson_pub_putError(void);           /* OTA 结果回报（otaError） */
+void gprs_send_datas(u8 sta, CJsonPara para);  /* 信封组包 + id/ts 刷新 + 缓存 + 发送 */
+int  gprs_resend_last_request(void);     /* 重发最近一次缓存请求（无缓存返回 0） */
+int64_t gprs_unix_ms_now(void);          /* 13 位 Unix 毫秒时间戳（DS1302 日历推出） */
+void gprs_next_msg_id(char *buf, u16 buflen);  /* 生成本次发送的消息 id（保证递增不重复） */
 
 #endif
 ```
@@ -193,13 +193,13 @@ void gprs_next_msg_id(char *buf, u16 buflen);  // 生成本次发送的消息 id
 ## 5. `HARDWARE/GPRS/gprs_tx.c`（重构后全文）
 
 ```c
-// GPRS 发送模块：信封组装 + USART2 发出 + 在途请求缓存
-// cjson_pub_* 负责填信封业务字段；gprs_send_datas 负责刷新 id/ts、缓存最近一次
-// 可重发请求并实际发送；掉线/超时后的重发由 gprs_resend_last_request 消费缓存完成。
+/* GPRS 发送模块：信封组装 + USART2 发出 + 在途请求缓存
+   cjson_pub_* 填信封业务字段；gprs_send_datas 刷新 id/ts、缓存最近一次可重发请求并发送；
+   掉线/超时后的重发由 gprs_resend_last_request 消费缓存完成 */
 
-#include "usart.h"      // Usart2_Send：4G 口发送；printf：调试输出
-#include "gprs.h"       // CJsonPara / 消息类型宏 / gprs_next_msg_id / gprs_rx_frame_reset
-#include <stdio.h>      // sprintf / snprintf / snprintf 的 %llu
+#include "usart.h"      /* Usart2_Send：4G 口发送；printf：调试输出 */
+#include "gprs.h"       /* CJsonPara / 消息类型宏 / gprs_next_msg_id / gprs_rx_frame_reset */
+#include <stdio.h>      /* sprintf / snprintf / snprintf 的 %llu */
 
 /* ---- 消息标识：id 与 ts 每次发送（含超时重发）都重新生成 ----
    协议要求 id 在单设备时间窗内不重复、平台回包原样带回该 id（升级记录里的 MsgId 也取它）；
@@ -210,13 +210,12 @@ void gprs_next_msg_id(char *buf, u16 buflen);  // 生成本次发送的消息 id
 #define GPRS_TZ_OFFSET_SEC   28800UL       /* DS1302 存东八区本地时，换算 UTC 用 */
 
 /* ---- 在途请求缓存：版本请求 / 下载请求可重发 ---- */
-static u8 g_last_sta = 0;        // 缓存的消息类型（SVERSION / UPGRADE）
-static CJsonPara g_last_para;    // 缓存的完整信封字段
-static u8 g_last_valid = 0;      // 1 = 缓存有效（resend 的前提）
+static u8 g_last_sta = 0;        /* 缓存的消息类型（SVERSION / UPGRADE） */
+static CJsonPara g_last_para;    /* 缓存的完整信封字段 */
+static u8 g_last_valid = 0;      /* 1 = 缓存有效（resend 的前提） */
 
-// 函数功能：DS1302 日历（ds1302_dataread 已转十进制）→ Unix 秒
-// 返 回 值：合法日历返回对应 Unix 秒；字段越界（RTC 未对时/损坏）返回 0
-// 换算规则：2000..2099 年能被 4 整除即闰年（该区间不涉及 100/400 年规则）
+/* DS1302 日历（ds1302_dataread 已转十进制）→ Unix 秒；字段越界（RTC 未对时/损坏）返回 0；
+   换算规则：2000..2099 年能被 4 整除即闰年（该区间不涉及 100/400 年规则） */
 static u32 Gprs_UnixSecNow(void)
 {
     static const u8 dim[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
@@ -237,10 +236,10 @@ static u32 Gprs_UnixSecNow(void)
     if (day < 1u || day > 31u) return 0;
     if (hour > 23u || min > 59u || sec > 59u) return 0;
 
-    for (y = 0; y < (int)year; y++)                       // 累加整年天数
+    for (y = 0; y < (int)year; y++)                       /* 累加整年天数 */
         days += (u32)(((y & 3) == 0) ? 366 : 365);
     leap = ((year & 3u) == 0u) ? 1u : 0u;
-    for (m = 1; m < (int)month; m++)                      // 累加整月天数
+    for (m = 1; m < (int)month; m++)                      /* 累加整月天数 */
     {
         days += dim[m - 1];
         if (m == 2) days += leap;
@@ -248,12 +247,11 @@ static u32 Gprs_UnixSecNow(void)
     days += (u32)(day - 1u);
 
     local_sec = days * 86400UL + (u32)hour * 3600UL + (u32)min * 60UL + (u32)sec;
-    if (local_sec < GPRS_TZ_OFFSET_SEC) return 0;         // 本地时不够减：日历可疑
+    if (local_sec < GPRS_TZ_OFFSET_SEC) return 0;         /* 本地时不够减：日历可疑 */
     return local_sec - GPRS_TZ_OFFSET_SEC + GPRS_UNIX_BASE_2000;
 }
 
-// 函数功能：13 位 Unix 毫秒时间戳（信封 ts 用）
-// 说    明：RTC 未对时/不可用时退化到 2000 基准值——仍是合法毫秒戳，保证报文可发
+/* 13 位 Unix 毫秒时间戳（信封 ts 用）；RTC 未对时/不可用时退化到 2000 基准值，保证报文可发 */
 int64_t gprs_unix_ms_now(void)
 {
     u32 s = Gprs_UnixSecNow();
@@ -263,8 +261,7 @@ int64_t gprs_unix_ms_now(void)
     return (int64_t)s * 1000LL;
 }
 
-// 函数功能：生成本次发送的消息 id（信封 id 用）：超时重发也必须拿到新 id
-// 说    明：同一秒内连续发送时单调 +1，保证递增且不重复（平台按 id 去重）
+/* 生成本次发送的消息 id（信封 id 用）：同一秒内连续发送时单调 +1，保证递增不重复 */
 void gprs_next_msg_id(char *buf, u16 buflen)
 {
     static int64_t s_last_ms = 0;
@@ -276,25 +273,19 @@ void gprs_next_msg_id(char *buf, u16 buflen)
     snprintf(buf, buflen, "%llu", (unsigned long long)ms);
 }
 
-// 函数功能：发一条 AT 握手命令，测试模块串口通道是否活着
-// 说    明：应答的 OK 由 gprs_rx_datas 在 WAIT_NET/AT_OK 态识别后回报
-//           OTA_RX_RET_AT_OK（main 据此从 WAIT_NET 迁到 AT_OK）
+/* 发一条 AT 握手命令测模块串口通道；OK 由 gprs_rx_datas 在握手态识别（见 gprs_rx.c） */
 void At_init(void)
 {
     printf("Sending AT command\r\n");
     Usart2_Send("usr.cn#AT\r\n", 11);
 }
 
-// 函数功能：按消息类型组装 JSON 信封并发到 4G 口；版本/下载请求同时刷新 id/ts 并缓存
-// 参    数：sta  —— SVERSION / UPGRADE / PUTERROR
-//           para —— 信封字段（业务部分由 pub_* 预填）
-// 关键行为：① SVERSION/UPGRADE/PUTERROR 每次都刷新 id 与 ts（重发≠同一条请求）；
-//           ② 新请求/重发前 gprs_rx_frame_reset() 丢弃可能卡住的半帧；
-//           ③ SVERSION/UPGRADE 缓存到 g_last_*，供掉线重连/超时后重发
+/* 组 JSON 信封发 4G 口：①SVERSION/UPGRADE/PUTERROR 每次刷新 id/ts（重发≠同一条请求）；
+   ②发新请求/重发前 frame_reset 丢弃卡住的半帧；③版本/下载请求缓存到 g_last_* 供重发 */
 void gprs_send_datas(u8 sta, CJsonPara para)
 {
     u16 length = 0;
-    static char json_str[512] = {'\0'};   // 组包缓冲 512B：静态化，不放栈上
+    static char json_str[512] = {'\0'};   /* 组包缓冲 512B：静态化，不放栈上 */
 
     /* 每次发送（含超时重发）都刷新 id / ts */
     if (sta == SVERSION || sta == UPGRADE || sta == PUTERROR)
@@ -317,7 +308,7 @@ void gprs_send_datas(u8 sta, CJsonPara para)
 
     switch (sta)
     {
-        case UPGRADE:   // 请求 bin 文件块序号
+        case UPGRADE:   /* 请求 bin 文件块序号 */
             sprintf(json_str,
                 "%d,{"
                 "\"id\":\"%s\","
@@ -336,7 +327,7 @@ void gprs_send_datas(u8 sta, CJsonPara para)
                 ,7,para.id,para.ver,para.ts,para.productKey,para.deviceKey,para.type,para.OTACode,para.offset
              );
             break;
-        case PUTERROR:  // 上报 OTA 结果
+        case PUTERROR:  /* 上报 OTA 结果 */
             sprintf(json_str,
                 "%d,{"
                 "\"id\":\"%s\","
@@ -356,7 +347,7 @@ void gprs_send_datas(u8 sta, CJsonPara para)
                 ,7,para.id,para.ver,para.ts,para.productKey,para.deviceKey,para.type,para.OTACode,para.code,para.message
              );
             break;
-        case SVERSION:  // 版本号上报（服务器据此决定是否允许升级）
+        case SVERSION:  /* 版本号上报（服务器据此决定是否允许升级） */
             sprintf(json_str,
                 "%d,{"
                 "\"id\":\"%s\","
@@ -377,18 +368,17 @@ void gprs_send_datas(u8 sta, CJsonPara para)
             break;
     }
 
-    length = strlen(json_str);           // 首个数字是 MQTT 主题号（7 = OTA 主题）
+    length = strlen(json_str);           /* 首个数字是 MQTT 主题号（7 = OTA 主题） */
     printf("\ncJSON: %d, %s\n", length, json_str);
     Usart2_Send(json_str, length);
 }
 
-// 函数功能：重发最近一次缓存的请求（掉线重连 / 请求超时路径）
-// 返 回 值：1 = 已重发；0 = 无缓存（调用方据此打印"no cached request"）
+/* 重发最近一次缓存的请求（掉线重连/超时路径）；1=已重发，0=无缓存（调用方打印提示） */
 int gprs_resend_last_request(void)
 {
     if (!g_last_valid)
         return 0;
-    gprs_send_datas(g_last_sta, g_last_para);   // 内部会刷新 id/ts：重发是新请求
+    gprs_send_datas(g_last_sta, g_last_para);   /* 内部会刷新 id/ts：重发是新请求 */
     return 1;
 }
 ```
@@ -396,37 +386,35 @@ int gprs_resend_last_request(void)
 ## 6. `HARDWARE/GPRS/gprs_rx.c`（重构后全文）
 
 ```c
-// GPRS 接收模块：USART2 环形缓冲取帧 → JSON/固件块解析 → 写 A2 / 状态块落盘
-// gprs_rx_datas 每轮最多取一个完整帧（JSON 信封 + 可选固件块 + CRC），
-// 按 OTACode 分派：putVersion 回包 → cjson_upgrade（升级判定），
-// getFirmware 固件块 → cjson_download_reply（闸门校验 + 写 A2）。
-// 返回码 OTA_RX_* 交 main 状态机判定；进度条由本模块直接刷新。
+/* GPRS 接收模块：USART2 环形缓冲取帧 → JSON/固件块解析 → 写 A2 / 状态块落盘
+   gprs_rx_datas 每轮最多取一个完整帧（JSON 信封 + 可选固件块 + CRC），按 OTACode 分派；
+   返回码 OTA_RX_* 交 main 状态机判定；进度条由本模块直接刷新 */
 
-#include "main.h"         // OTA_STATE_* / g_ota_state：握手窗口判定
-#include "usart.h"        // printf + Usart2_Rx* 环形缓冲 API（USART 阶段产物）
-#include "gprs.h"         // OtaPara/CJsonPara/OTA_RX_* 返回码/工具函数声明
+#include "main.h"         /* OTA_STATE_* / g_ota_state：握手窗口判定 */
+#include "usart.h"        /* printf + Usart2_Rx* 环形缓冲 API（USART 阶段产物） */
+#include "gprs.h"         /* OtaPara/CJsonPara/OTA_RX_* 返回码/工具函数声明 */
 #include <stdio.h>
 #include <string.h>
-#include "crc16.h"        // CRC16_CCITT_FALSE：固件块校验（阶段 9 叶子）
-#include "delay.h"        // delay_ms：发包节奏
-#include "stmflash.h"     // Flash_Write：固件块写 A2
-#include "flash_layout.h" // ST32_A2_SADDR / ST32_A2_PAGE_NUM / ST32_PAGE_SIZE
-#include "reg.h"          // OTA_Info / OTA_ADDR / OTA_OFF_* / OTA_A2_FLAG
-#include "24cxx.h"        // AT24CXX_Write / AT24CXX_OK
-#include "ProgressBar.h"  // ProgressBar_Setup / Update：下载进度
+#include "crc16.h"        /* CRC16_CCITT_FALSE：固件块校验（阶段 9 叶子） */
+#include "delay.h"        /* delay_ms：发包节奏 */
+#include "stmflash.h"     /* Flash_Write：固件块写 A2 */
+#include "flash_layout.h" /* ST32_A2_SADDR / ST32_A2_PAGE_NUM / ST32_PAGE_SIZE */
+#include "reg.h"          /* OTA_Info / OTA_ADDR / OTA_OFF_* / OTA_A2_FLAG */
+#include "24cxx.h"        /* AT24CXX_Write / AT24CXX_OK */
+#include "ProgressBar.h"  /* ProgressBar_Setup / Update：下载进度 */
 
-OtaPara OtaParas;    // putVersion 回包解析出的固件信息（升级全程依据）
-CJsonPara CParas;    // 发送信封字段容器
-u16 process = 0;     // 进度条分母＝总包数，最大 400 包，必须 u16（u8 会截断，且 count=256 时会除零）
+OtaPara OtaParas;    /* putVersion 回包解析出的固件信息（升级全程依据） */
+CJsonPara CParas;    /* 发送信封字段容器 */
+u16 process = 0;     /* 进度条分母＝总包数，最大 400 包，必须 u16（u8 会截断，且 count=256 时会除零） */
 
 /* ---- OTA 下载上下文（跨包保留，gprs_download_context_reset 统一清零） ---- */
-static u32 s_dl_addr = ST32_A2_SADDR;        // 下一包的 A2 写入字节地址
-static u32 s_dl_lastaddr = ST32_A2_SADDR;    // 当前包的 A2 写入字节地址
-static u16 s_dl_last_offset = 0;             // 最近一次 CRC 失败的包序号（失败计数按序号分段）
-static u8 s_dl_crc_retry_cnt = 0;            // 同一包的 CRC 连续失败计数（上限 5）
-static u16 s_dl_expected_offset = 0;         // 会话内期望收到的包序号
-static u32 s_dl_written_bytes = 0;           // 会话内已写入 A2 的字节数
-static u8 s_dl_seq_retry_cnt = 0;            // 序号不符（重复/乱序包）的连续重发次数
+static u32 s_dl_addr = ST32_A2_SADDR;        /* 下一包的 A2 写入字节地址 */
+static u32 s_dl_lastaddr = ST32_A2_SADDR;    /* 当前包的 A2 写入字节地址 */
+static u16 s_dl_last_offset = 0;             /* 最近一次 CRC 失败的包序号（失败计数按序号分段） */
+static u8 s_dl_crc_retry_cnt = 0;            /* 同一包的 CRC 连续失败计数（上限 5） */
+static u16 s_dl_expected_offset = 0;         /* 会话内期望收到的包序号 */
+static u32 s_dl_written_bytes = 0;           /* 会话内已写入 A2 的字节数 */
+static u8 s_dl_seq_retry_cnt = 0;            /* 序号不符（重复/乱序包）的连续重发次数 */
 
 /* 掉线重连窗口（等 AT / 等网络上线）里到达的 putVersion 回执：先暂存，等状态机
    回到 HANDLE_REPLY 再解析。原实现把这类帧整帧丢弃，导致"请求已发、回包刚到就掉线"
@@ -435,13 +423,13 @@ static u8 s_dl_seq_retry_cnt = 0;            // 序号不符（重复/乱序包�
 static char s_defer_buf[GPRS_DEFER_BUF_LEN];
 static u16 s_defer_len = 0;
 
-// 函数功能：掉线窗口是否暂存着一个平台回包（main 在 ONLINE 态据此直接进 HANDLE_REPLY）
+/* 掉线窗口是否暂存了平台回包（main 在 ONLINE 态据此直接进 HANDLE_REPLY）；1=有 */
 u8 gprs_rx_defer_pending(void)
 {
     return (s_defer_len != 0) ? 1u : 0u;
 }
 
-// 函数功能：清零下载上下文 + 丢弃掉线窗口留下的旧回包（下载会话开始/收尾调用）
+/* 清零下载上下文 + 丢弃掉线窗口留下的旧回包（下载会话开始/收尾调用） */
 void gprs_download_context_reset(void)
 {
     s_dl_addr = ST32_A2_SADDR;
@@ -451,12 +439,11 @@ void gprs_download_context_reset(void)
     s_dl_expected_offset = 0;
     s_dl_written_bytes = 0;
     s_dl_seq_retry_cnt = 0;
-    s_defer_len = 0;                  // 会话边界：旧回执不再有效
+    s_defer_len = 0;                  /* 会话边界：旧回执不再有效 */
     gprs_rx_frame_reset();
 }
 
-// 函数功能：是否有一轮下载在途（收到过包、且会话尚未收尾）
-// 说    明：以 expected_offset != 0 为标志——第 0 包请求发出即置起，收尾/复位清零
+/* 是否有一轮下载在途；以 expected_offset != 0 为标志（第 0 包请求发出即置起） */
 u8 gprs_download_pending(void)
 {
     return (s_dl_expected_offset != 0) ? 1 : 0;
@@ -471,15 +458,15 @@ u8 gprs_download_pending(void)
 #define GPRS_RX_TAKE_READY      1
 #define GPRS_RX_TAKE_ERROR     -1
 
-static char s_uart_rx2_frame[GPRS_RX_FRAME_MAX];   // 帧组装缓冲
-static char s_uart_rx2_json[GPRS_RX_FRAME_MAX];    // JSON 抽取缓冲
-static u32 s_rx_last_overflow_count = 0;           // 上次见到的环形缓冲溢出累计
-static u16 s_rx_last_wait_need = 0;                // 上次打印的期望帧长（去重打印用）
-static u16 s_rx_last_wait_have = 0;                // 上次打印的已有字节数（去重打印用）
-static u16 s_rx_frame_diag_count = 0;              // 帧就绪诊断打印限流计数
-static u16 s_rx_resync_count = 0;                  // 噪声字节重对齐累计
+static char s_uart_rx2_frame[GPRS_RX_FRAME_MAX];   /* 帧组装缓冲 */
+static char s_uart_rx2_json[GPRS_RX_FRAME_MAX];    /* JSON 抽取缓冲 */
+static u32 s_rx_last_overflow_count = 0;           /* 上次见到的环形缓冲溢出累计 */
+static u16 s_rx_last_wait_need = 0;                /* 上次打印的期望帧长（去重打印用） */
+static u16 s_rx_last_wait_have = 0;                /* 上次打印的已有字节数（去重打印用） */
+static u16 s_rx_frame_diag_count = 0;              /* 帧就绪诊断打印限流计数 */
+static u16 s_rx_resync_count = 0;                  /* 噪声字节重对齐累计 */
 
-// 函数功能：清空环形缓冲并复位等待状态（发新请求前调用，防止旧字节拼进新帧）
+/* 清空环形缓冲并复位等待状态（发新请求前调用，防旧字节拼进新帧） */
 void gprs_rx_frame_reset(void)
 {
     Usart2_RxClear();
@@ -487,8 +474,7 @@ void gprs_rx_frame_reset(void)
     s_rx_last_wait_have = 0;
 }
 
-// 函数功能：在帧头前缀里找 JSON 起点 '{'
-// 返 回 值：起始下标；未找到返回 (u16)-1（只扫描前 32 字节，避免大缓冲全扫）
+/* 在帧头前缀里找 JSON 起点 '{'；返回起始下标，未找到返回 (u16)-1（只扫前 32 字节） */
 static u16 gprs_rx_find_json_start(const char *buf, u16 len)
 {
     u16 i;
@@ -504,11 +490,8 @@ static u16 gprs_rx_find_json_start(const char *buf, u16 len)
     return (u16)-1;
 }
 
-// 函数功能：解析 JSON 信封，推算完整帧期望长度（JSON + 可选固件块 + 2 字节 CRC）
-// 参    数：buf/available —— 帧缓冲与已有字节数；json_offset/json_len —— JSON 位置
-// 返 回 值：0 = 成功（expected_len/frame_offset/is_firmware 填写）；-1 = JSON 非法
-// 推算规则：OTACode=getFirmware 时按 paras.size 补上固件块与 CRC 的长度；
-//           非法 size 只等 JSON 本身，交给 cjson_download_reply 返回明确错误
+/* 解析 JSON 信封推算完整帧期望长度（JSON + 可选固件块 + 2 字节 CRC）；
+   0=成功（出参填写），-1=JSON 非法；非法 size 只等 JSON 本身，交 download_reply 报错 */
 static int gprs_rx_expected_len(
     const char *buf,
     u16 available,
@@ -571,9 +554,7 @@ static int gprs_rx_expected_len(
     return 0;
 }
 
-// 函数功能：从环形缓冲取一个完整帧（溢出重对齐 → 找 JSON → 推算帧长 → 等齐/取出）
-// 返 回 值：TAKE_NONE = 暂无完整帧；TAKE_READY = 取到（frame_len 为帧总长）；
-//           TAKE_ERROR = 帧非法已丢弃
+/* 从环形缓冲取一个完整帧（溢出重对齐 → 找 JSON → 推算帧长 → 等齐/取出）；返回 TAKE_* */
 static int gprs_rx_take_frame(
     u16 *frame_len,
     u16 *json_offset_out,
@@ -614,7 +595,7 @@ static int gprs_rx_take_frame(
 
     peek_len = (available > sizeof(s_uart_rx2_frame)) ?
         sizeof(s_uart_rx2_frame) : available;
-    peek_len = Usart2_RxCopy(s_uart_rx2_frame, peek_len);   // 拷出观察，不消费
+    peek_len = Usart2_RxCopy(s_uart_rx2_frame, peek_len);   /* 拷出观察，不消费 */
     s_uart_rx2_frame[peek_len] = '\0';
 
     json_offset = gprs_rx_find_json_start(s_uart_rx2_frame, peek_len);
@@ -636,7 +617,7 @@ static int gprs_rx_take_frame(
         s_uart_rx2_frame + json_offset,
         (u16)(peek_len - json_offset));
     if (json_end == NULL)
-        return GPRS_RX_TAKE_NONE;        // JSON 未闭合：还在传输中，继续等
+        return GPRS_RX_TAKE_NONE;        /* JSON 未闭合：还在传输中，继续等 */
 
     json_len = (u16)(json_end - (s_uart_rx2_frame + json_offset) + 1);
     if (gprs_rx_expected_len(
@@ -648,7 +629,7 @@ static int gprs_rx_take_frame(
         &frame_offset,
         is_firmware) != 0)
     {
-        Usart2_RxConsume((u16)(json_offset + json_len));   // JSON 非法：丢弃 JSON 段
+        Usart2_RxConsume((u16)(json_offset + json_len));   /* JSON 非法：丢弃 JSON 段 */
         printf("rx frame invalid: prefix=%u, json=%u, available=%u\r\n",
             json_offset, json_len, available);
         return GPRS_RX_TAKE_ERROR;
@@ -668,7 +649,7 @@ static int gprs_rx_take_frame(
     }
 
     s_uart_rx2_frame[expected] = '\0';
-    Usart2_RxConsume(expected);          // 帧到齐：整帧消费
+    Usart2_RxConsume(expected);          /* 帧到齐：整帧消费 */
     s_rx_last_wait_need = 0;
     s_rx_last_wait_have = 0;
 
@@ -686,8 +667,7 @@ static int gprs_rx_take_frame(
     return GPRS_RX_TAKE_READY;
 }
 
-// 函数功能：在握手窗口识别 AT 应答（只搜 "OK"，命中即消费到 OK 末尾）
-// 返 回 值：1 = 识别到 OK；0 = 无应答或未见 OK
+/* 握手窗口识别 AT 应答（只搜 "OK"，命中即消费到 OK 末尾）；1=识别到 */
 static u8 gprs_rx_consume_at_ok(void)
 {
     u16 available = Usart2_RxAvailable();
@@ -707,10 +687,9 @@ static u8 gprs_rx_consume_at_ok(void)
     return 1;
 }
 
-// 函数功能：GPRS 接收主入口——每轮最多处理一个完整帧，返回 OTA_RX_* 交 main 判定
-// 分派规则：OTACode=putVersion → cjson_upgrade（升级判定）；
-//           OTACode=getFirmware → cjson_download_reply（闸门 + 写 A2）；
-//           握手窗口（WAIT_NET/AT_OK）只识别 AT OK 与暂存 putVersion 回包，不解析
+/* 接收主入口：每轮最多处理一个完整帧，返回 OTA_RX_* 交 main 判定；
+   putVersion → cjson_upgrade，getFirmware → cjson_download_reply；
+   握手窗口只识别 AT OK 与暂存 putVersion 回包，不解析 */
 int gprs_rx_datas(void)
 {
     char *pos;
@@ -830,7 +809,7 @@ int gprs_rx_datas(void)
         txsta = cjson_upgrade(root);
         if (txsta == 1)
         {
-            ProgressBar_Setup();    // 进度条装配（main 收到 START_UPDATE 后还会调一次，幂等）
+            ProgressBar_Setup();    /* 进度条装配（main 收到 START_UPDATE 后还会调一次，幂等） */
             printf("version: Firmware upgrade started, requesting first data block\r\n");
             rx_ret = OTA_RX_RET_START_UPDATE;
         }
@@ -841,13 +820,13 @@ int gprs_rx_datas(void)
         }
         else
         {
-            rx_ret = txsta;         // 负值错误码透传（-30：信封字段非法）
+            rx_ret = txsta;         /* 负值错误码透传（-30：信封字段非法） */
         }
     }
     else if (ota_code != NULL && cJSON_IsString(ota_code) && ota_code->valuestring != NULL &&
         strcmp(ota_code->valuestring, "getFirmware") == 0)
     {
-        message_len = (u16)(u2rxcnt - (u16)((pos + 1) - s_uart_rx2_frame));  // JSON 之后 = 块 + CRC
+        message_len = (u16)(u2rxcnt - (u16)((pos + 1) - s_uart_rx2_frame));  /* JSON 之后 = 块 + CRC */
         txsta = cjson_download_reply(root, pos + 1, message_len);
         if (txsta == 1)
         {
@@ -876,14 +855,11 @@ int gprs_rx_datas(void)
    固件升级中只有客户端主动请求、服务器才回数据这一种模式，
    不存在服务器主动推送的情况。 */
 
-// 函数功能：putVersion 回包处理——平台允许 ∧ 版本闸不命中 → 换算包数 → 开始下载
-// 返 回 值：1 = 开始升级（已请求第 0 包）；0 = 无需升级；负值 = 信封非法（-30）
-// 升级判定 = 平台标志 ∧ 版本闸：设备级 UPDATE_flag 已在 main 进状态机前判过
-// （为 0 根本不会发 putVersion），此处不再重复判断；三个条件分别打印便于现场排查
+/* putVersion 回包处理：平台允许 ∧ 版本闸不命中 → 换算包数 → 请求第 0 包；
+   1=开始升级，0=无需升级，负值=信封非法（-30）；设备级 UPDATE_flag 已由 main 判过 */
 int cjson_upgrade(cJSON * root)
 {
     cJSON *para, *size, *ver, *upgrade, *body;
-    int result;
     size_t ver_len;
     u8 upgrade_flag = 0;   /* 条件1：平台标志（putVersion 回包 upgrade） */
     u8 version_same = 0;   /* 条件2：版本闸（本机 OTA_ver 是否已等于回包 version） */
@@ -899,7 +875,7 @@ int cjson_upgrade(cJSON * root)
         || !cJSON_IsNumber(size) || !cJSON_IsNumber(upgrade))
     {
         printf("cjson_upgrade: body/paras/size/version/upgrade invalid\r\n");
-        return -30;    // 信封字段缺失/类型不对（main 计入 rx 错误）
+        return -30;    /* 信封字段缺失/类型不对（main 计入 rx 错误） */
     }
 
     upgrade_flag = (cJSON_GetNumberValue(upgrade) != 0) ? 1 : 0;
@@ -925,7 +901,7 @@ int cjson_upgrade(cJSON * root)
         if (OtaParas.size == 0 || OtaParas.size > (u32)(ST32_A2_PAGE_NUM * ST32_PAGE_SIZE))
         {
             printf("invalid firmware size: %u, abort upgrade\r\n", OtaParas.size);
-            return 0;   // 视为无需升级 → main 跳回 A1（旧程序）
+            return 0;   /* 视为无需升级 → main 跳回 A1（旧程序） */
         }
 
         /* offset = 包序号，count = 总包数：按 512 字节/包换算 */
@@ -947,11 +923,11 @@ int cjson_upgrade(cJSON * root)
         gprs_download_context_reset();
 
         process = OtaParas.count;
-        ProgressBar_Update(0);   // 0% 基准（随后 main 的 Setup 会重画底框，幂等）
+        ProgressBar_Update(0);   /* 0% 基准（随后 main 的 Setup 会重画底框，幂等） */
         delay_ms(100);
 
         printf("cjson_upgrade: DECISION = START_UPDATE (upgrade=1 and version differs)\r\n");
-        cjson_pub_getbin(0);     // 请求第 0 包
+        cjson_pub_getbin(0);     /* 请求第 0 包 */
         return 1;
     }
     printf("cjson_upgrade: DECISION = NO_UPDATE (%s)\r\n",
@@ -959,16 +935,13 @@ int cjson_upgrade(cJSON * root)
     return 0;
 }
 
-// 函数功能：getFirmware 固件块处理——四道闸门 → CRC 校验 → 写 A2 → 请求下一包 / 收尾落盘
-// 参    数：root —— JSON 信封；message —— JSON 之后的原始字节（块 + 2 字节 CRC）
-// 返 回 值：1 = 全部收完且收尾校验通过；0 = 本包写入成功；
-//           负值 = 各闸门/校验错误码（main 计数，超限放弃升级）
-u8 cjson_download_reply(cJSON * root, char *message, u16 message_len)
+/* getFirmware 固件块处理：四道闸门 → CRC 校验 → 写 A2 → 请求下一包 / 收尾落盘；
+   1=全部收完且收尾通过，0=本包写入成功，负值=各闸门错误码（main 计数超限放弃） */
+int cjson_download_reply(cJSON * root, char *message, u16 message_len)
 {
     cJSON *para, *bOffset, *bsize, *body;
     u16 Offset = 0, Size = 0;
     u16 crc = 0;
-    int result;
     size_t ota_ver_len;
     u16 orig_size;
 
@@ -989,10 +962,10 @@ u8 cjson_download_reply(cJSON * root, char *message, u16 message_len)
         {
             s_dl_seq_retry_cnt++;
             cjson_pub_getbin(s_dl_expected_offset);
-            return OTA_RX_RET_DOWNLOAD_CONTINUE;   // 主流程按"仍在下载"处理，不报错
+            return OTA_RX_RET_DOWNLOAD_CONTINUE;   /* 主流程按"仍在下载"处理，不报错 */
         }
         printf("packet offset mismatch too many times\r\n");
-        return OTA_RX_ERR_SEQ_RETRY_EXCEEDED;      // 交由 main 计数并最终放弃
+        return OTA_RX_ERR_SEQ_RETRY_EXCEEDED;      /* 交由 main 计数并最终放弃 */
     }
     s_dl_seq_retry_cnt = 0;
 
@@ -1023,7 +996,7 @@ u8 cjson_download_reply(cJSON * root, char *message, u16 message_len)
     crc = CRC16_CCITT_FALSE((u8 *)&message[0], Size);
     if (((crc >> 8) & 0xff) != message[Size + 1] || (crc & 0xff) != message[Size])
     {
-        if (s_dl_last_offset != Offset)     // 换了包序号：失败计数重新分段
+        if (s_dl_last_offset != Offset)     /* 换了包序号：失败计数重新分段 */
         {
             s_dl_crc_retry_cnt = 0;
             s_dl_last_offset = Offset;
@@ -1040,8 +1013,8 @@ u8 cjson_download_reply(cJSON * root, char *message, u16 message_len)
         return OTA_RX_ERR_CRC_RETRY_EXCEEDED;
     }
 
-    orig_size = Size;                // 保存原始字节数（累计与打印用）
-    if ((Size % 2) != 0)             // 字节数 → 半字数（奇数补足 1 个半字）
+    orig_size = Size;                /* 保存原始字节数（累计与打印用） */
+    if ((Size % 2) != 0)             /* 字节数 → 半字数（奇数补足 1 个半字） */
         Size = Size / 2 + 1;
     else
         Size = Size / 2;
@@ -1050,20 +1023,20 @@ u8 cjson_download_reply(cJSON * root, char *message, u16 message_len)
        硬依赖《STMFLASH与分区布局重构.md》§8 的跨页写单位修正——
        未落盘修正版（WriteAddr += secremain * 2）时此处会把镜像整段写错位。 */
     printf("write A2 zone-- %d --\r\n", Offset);
-    s_dl_addr += Size * 2;           // Size 此时是半字数：×2 = 本包字节数，推进到下一包起点
+    s_dl_addr += Size * 2;           /* Size 此时是半字数：×2 = 本包字节数，推进到下一包起点 */
     Flash_Write(s_dl_lastaddr, (u16 *)&message[0], Size);
     s_dl_lastaddr = s_dl_addr;
-    s_dl_written_bytes += orig_size; // 累计已写入字节数
-    s_dl_expected_offset++;          // 推进会话进度：下一包必须是这个序号
+    s_dl_written_bytes += orig_size; /* 累计已写入字节数 */
+    s_dl_expected_offset++;          /* 推进会话进度：下一包必须是这个序号 */
 
-    if (Offset < (OtaParas.count - 1))       // 非末包：请求下一包 + 刷进度条
+    if (Offset < (OtaParas.count - 1))       /* 非末包：请求下一包 + 刷进度条 */
     {
         cjson_pub_getbin(Offset + 1);
         ProgressBar_Update(Offset * 100 / process);
         delay_ms(200);
         printf("request next data --\r\n");
     }
-    else if (Offset == (OtaParas.count - 1)) // 末包：收尾
+    else if (Offset == (OtaParas.count - 1)) /* 末包：收尾 */
     {
         /* 收尾一致性校验：累计写入必须等于协议声明的固件大小，
            否则不落盘 OTA_flag，交由 main 计数并放弃（引导旧程序） */
@@ -1098,18 +1071,18 @@ u8 cjson_download_reply(cJSON * root, char *message, u16 message_len)
             return OTA_RX_ERR_EEPROM_WRITE;
         }
 
-        OTA_Info.OTA_flag = OTA_A2_FLAG;     // 最后写标志：此刻起 A2 才算"待安装"
+        OTA_Info.OTA_flag = OTA_A2_FLAG;     /* 最后写标志：此刻起 A2 才算"待安装" */
         if (AT24CXX_Write(OTA_ADDR + OTA_OFF_FLAG, (uint8_t *)&OTA_Info.OTA_flag, 4) != AT24CXX_OK)
         {
             printf("write ota flag to eeprom error --\r\n");
             return OTA_RX_ERR_EEPROM_WRITE;
         }
 
-        cjson_pub_putError();                // 上报升级结果（otacode=otaError, code=success）
+        cjson_pub_putError();                /* 上报升级结果（otacode=otaError, code=success） */
         printf("update is ok --\r\n");
         ProgressBar_Update(100);
         delay_ms(200);
-        return 1;                            // main 收到 DOWNLOAD_DONE 后复位进安装分支
+        return 1;                            /* main 收到 DOWNLOAD_DONE 后复位进安装分支 */
     }
 
     return 0;
@@ -1117,13 +1090,12 @@ u8 cjson_download_reply(cJSON * root, char *message, u16 message_len)
 
 /* ---- 客户端 -> 服务器 ---- */
 
-// 函数功能：上报已安装版本（putVersion），服务器据此决定是否允许升级
-// 版本来源：只有 OTA_flag==A1（A1 已就绪）时 OTA_ver 才代表本机运行版本；
-//           待安装期间（flag=A2）OTA_ver 是"目标版本"，不能当成运行版本上报
+/* 上报已安装版本（putVersion）；仅 flag=A1 时 OTA_ver 才是运行版本，
+   待安装期间（flag=A2）它是目标版本，不能当运行版本上报 */
 void cjson_pub_version(void)
 {
     snprintf(CParas.ver, bver, "%s", "v1.0");
-    snprintf(CParas.productKey, bproductKey, "%s", g_mqtt_productKey);  // 与 A1 同源（24C02）
+    snprintf(CParas.productKey, bproductKey, "%s", g_mqtt_productKey);  /* 与 A1 同源（24C02） */
     snprintf(CParas.deviceKey, bdeviceKey, "%s", g_mqtt_deviceKey);
     snprintf(CParas.type, btype, "%s", "OTA");
     snprintf(CParas.OTACode, bOTACode, "%s", "putVersion");
@@ -1135,7 +1107,7 @@ void cjson_pub_version(void)
     gprs_send_datas(SVERSION, CParas);
 }
 
-// 函数功能：请求固件块（getFirmware），offset 为包序号
+/* 请求固件块（getFirmware），offset 为包序号 */
 void cjson_pub_getbin(u16 offset)
 {
     CParas.offset = offset;
@@ -1148,8 +1120,7 @@ void cjson_pub_getbin(u16 offset)
     gprs_send_datas(UPGRADE, CParas);
 }
 
-// 函数功能：OTA 结果回报（otaError，code=success / message=OTA IS OK）
-// 说    明：函数名沿 boot 原名"putError"，实际是升级成功的结果上报，末包收尾时调用
+/* OTA 结果回报（otaError，code=success）；名沿 boot 原名 putError，末包收尾时调用 */
 void cjson_pub_putError(void)
 {
     snprintf(CParas.ver, bver, "%s", "v1.0");
@@ -1165,10 +1136,8 @@ void cjson_pub_putError(void)
 
 /* ---- 工具函数 ---- */
 
-// 函数功能：括号匹配法找完整 JSON 的结束位置（'{'/'}' 深度归零即结束）
-// 参    数：start —— 指向 '{' 的指针；max_len —— 最大搜索长度
-// 返 回 值：指向 '}' 的指针；未闭合/参数无效返回 NULL
-// 注意：不处理字符串内部的括号字面量——本协议的字符串值不含花括号，适用
+/* 括号匹配法找完整 JSON 结束位置（'{'/'}' 深度归零即结束）；返回指向 '}' 的指针，
+   未闭合/参数无效返回 NULL；不处理字符串内的括号字面量——本协议字符串值不含花括号，适用 */
 char *find_json_end_by_bracket_matching(char *start, u16 max_len)
 {
     int depth = 0;
@@ -1195,7 +1164,7 @@ char *find_json_end_by_bracket_matching(char *start, u16 max_len)
     return NULL;
 }
 
-// 函数功能：子串检查（strstr 包装，NULL 安全）
+/* 子串检查（strstr 包装，NULL 安全）；1=包含 */
 u8 str_contains(const char *str, const char *substr)
 {
     if (str == NULL || substr == NULL)
@@ -1252,7 +1221,7 @@ u8 str_contains(const char *str, const char *substr)
 #include "gprs.h"
 #include "main.h"
 
-static u32 blink_cnt = 0;    // 心跳计数：每次喂狗 +1（LED_ERR 同拍翻转）
+static u32 blink_cnt = 0;    /* 心跳计数：每次喂狗 +1（LED_ERR 同拍翻转） */
 
 /* 分片等待：≤1s/片，每片喂狗 + 翻灯（同《LCD重构.md》§7 实机验证版） */
 static void s_WaitFeed(u16 ms)
@@ -1272,15 +1241,15 @@ int main(void)
     LED_Init();
     LED_CLOSE();
     AT24CXX_Init();
-    ds1302_init();               // gprs_tx 时间戳源
-    Reg_ReadOtaInfo();           // 状态块读入（版本闸要用 OTA_ver）
+    ds1302_init();               /* gprs_tx 时间戳源 */
+    Reg_ReadOtaInfo();           /* 状态块读入（版本闸要用 OTA_ver） */
     LCD12864_Init();
     Gprs4G_Init();
     WDG_Init();
     printf("gprs test start, wdg reset cause=%u\r\n", (unsigned int)g_wdg_reset_cause);
 
     g_ota_state = OTA_STATE_WAIT_NET;
-    Lcd_ShowWaitNet();           // 第1行 wait net
+    Lcd_ShowWaitNet();           /* 第1行 wait net */
 
     while (1)
     {
@@ -1291,7 +1260,7 @@ int main(void)
         {
             if (ret == OTA_RX_RET_AT_OK)
             {
-                g_ota_state = OTA_STATE_AT_OK;      // 握手通：等 LINK
+                g_ota_state = OTA_STATE_AT_OK;      /* 握手通：等 LINK */
             }
             else
             {
@@ -1312,8 +1281,8 @@ int main(void)
         }
         if (g_ota_state == OTA_STATE_ONLINE)
         {
-            Ota_ShowRequestVer();        // 「连接成功 / 申请最新固件」
-            cjson_pub_version();         // 上报版本：平台将回 putVersion
+            Ota_ShowRequestVer();        /* 「连接成功 / 申请最新固件」 */
+            cjson_pub_version();         /* 上报版本：平台将回 putVersion */
             g_ota_state = OTA_STATE_HANDLE_REPLY;
             continue;
         }
@@ -1328,17 +1297,17 @@ int main(void)
             u16 i;
             u8 head[16];
 
-            Flash_Read((u32)(ST32_A2_SADDR), (u16 *)head, 8);   // 回读 A2 头 16 字节
+            Flash_Read((u32)(ST32_A2_SADDR), (u16 *)head, 8);   /* 回读 A2 头 16 字节 */
             printf("A2 head:");
             for (i = 0; i < 16; i++) printf(" %02x", head[i]);
             printf("\r\n");
             printf("eeprom: flag=%08x size=%u ver=%s\r\n",
                    OTA_Info.OTA_flag, OTA_Info.OTA_size, OTA_Info.OTA_ver);
-            NVIC_SystemReset();          // 复位后走 Branch 安装分支（阶段 11 衔接）
+            NVIC_SystemReset();          /* 复位后走 Branch 安装分支（阶段 11 衔接） */
         }
         else if (ret < 0 && ret != OTA_RX_RET_NO_DATA)
         {
-            printf("rx error: %d\r\n", ret);    // 闸门/CRC 错误码人工观察
+            printf("rx error: %d\r\n", ret);    /* 闸门/CRC 错误码人工观察 */
         }
     }
 }
@@ -1374,11 +1343,11 @@ int main(void)
 | Display.h（Lcd_ShowWaitNet/Ota_ShowRequestVer） / ProgressBar | 《LCD重构.md》 | ✅ 已落盘 |
 | main.h（OTA_STATE_* 0~4 新编号） | 《Main重构.md》§3 | ⬜ 随正式 main 或提前落盘（gprs_rx 依赖新编号） |
 
-**阶段 9 叶子入库清单**（cJSON/mymalloc/DS1302 三项按《叶子模块重构.md》落盘，CRC16 原样入库）：
+**阶段 9 叶子入库清单**（cJSON/mymalloc/DS1302/CRC16 四项均按《叶子模块重构.md》落盘）：
 
 | boot 文件 | 入库位置 |
 |---|---|
-| `HARDWARE/CRC16/crc16.c + crc16.h` | `HARDWARE/CRC16/` |
+| `HARDWARE/CRC16/crc16.c + crc16.h` | `HARDWARE/CRC16/`（删死代码版，见《叶子模块重构.md》§5） |
 | `HARDWARE/cJSON/cJSON.c + cJSON.h` | `HARDWARE/cJSON/` |
 | `HARDWARE/MALLOC/malloc.c + mymalloc.h` | `HARDWARE/MALLOC/`（.c 改名 `mymalloc.c`） |
 | `HARDWARE/DS1302/ds1302.c + ds1302.h` | `HARDWARE/DS1302/`（gprs_tx 时间戳依赖） |
