@@ -64,7 +64,7 @@ static void s_reply_push(int code, const char *message, const char *output, uint
         g_json_service.serviceCode,
         code, msg, out);
 
-  GPRS_Printf("replyServices-->%s\r\n", json_str);
+  DEBUG_UART_Printf("replyServices-->%s\r\n", json_str);
   (void)UartTx_Push_JSON(json_str, (uint16_t)strlen(json_str), reply_id, NULL, timeout_ms, 0u);
 }
 
@@ -134,7 +134,7 @@ void GPRS_SetUpdateValue(int enable)
        the update path resets the device right after */
     if ((state == MOTOR_UP) || (state == MOTOR_DOWN) || DCMOTOR_IsCalibrating())
     {
-        GPRS_Printf("[OTA] setUpdateValue rejected: motor busy\r\n");
+        DEBUG_UART_Printf("[OTA] setUpdateValue rejected: motor busy\r\n");
         GPRS_ReplyServices(409, "motor busy, command rejected", "{}");
         return;
     }
@@ -145,12 +145,12 @@ void GPRS_SetUpdateValue(int enable)
        than refusing -- the platform would schedule an update that never runs */
     if (AT24CXX_ReadOneByte(OTA_UPDATE_FLAG_ADDR) != flag)
     {
-        GPRS_Printf("[OTA] update flag write-verify failed\r\n");
+        DEBUG_UART_Printf("[OTA] update flag write-verify failed\r\n");
         GPRS_ReplyServices(500, "eeprom verify failed", "{}");
         return;
     }
 
-    GPRS_Printf("[OTA] UPDATE_flag set to %u\r\n", (unsigned)flag);
+    DEBUG_UART_Printf("[OTA] UPDATE_flag set to %u\r\n", (unsigned)flag);
     GPRS_ReplyServices(0, "success",
                        (enable != 0) ? "{\"updateFlag\": true}"
                                      : "{\"updateFlag\": false}");
@@ -187,9 +187,9 @@ void GPRS_SyncOtaVersion(void)
     match = (strncmp((const char *)ee_ver, APP_FW_VERSION, fw_len) == 0) &&
             (ee_ver[fw_len] == 0u);
     if (match)
-        GPRS_Printf("[OTA] OTA_ver synced to %s\r\n", APP_FW_VERSION);
+        DEBUG_UART_Printf("[OTA] OTA_ver synced to %s\r\n", APP_FW_VERSION);
     else
-        GPRS_Printf("[OTA] OTA_ver sync write-verify failed\r\n");
+        DEBUG_UART_Printf("[OTA] OTA_ver sync write-verify failed\r\n");
 }
 
 /* ---- parse & dispatch ---- */
@@ -244,7 +244,7 @@ void GPRS_JSON_ParseProcess(void)
     err = GPRS_ValidateServerJson(root);
     if (err != NULL)
     {
-        GPRS_Printf("s->c JSON validation failed: %s\r\n", err);
+        DEBUG_UART_Printf("s->c JSON validation failed: %s\r\n", err);
         cJSON_Delete(root);
         continue;                 /* continue, not return: don't stall other frames */
     }
@@ -264,7 +264,7 @@ void GPRS_JSON_ParseProcess(void)
     if (type && cJSON_IsString(type) && type->valuestring &&
         strcmp(type->valuestring, "service") == 0)
     {
-        GPRS_Printf("s->c JSON service\r\n");
+        DEBUG_UART_Printf("s->c JSON service\r\n");
         body = cJSON_GetObjectItem(root, "body");
 
         memset(&g_json_service, 0, sizeof(g_json_service));
@@ -322,7 +322,7 @@ void GPRS_JSON_ParseProcess(void)
                         rc = GprsCfg_Set(kid->string, (int)cJSON_GetNumberValue(kid));
                         if (rc != GPRS_CFG_OK)
                         {
-                            GPRS_Printf("s->c setConfig %s failed (%u)\r\n", kid->string, (unsigned)rc);
+                            DEBUG_UART_Printf("s->c setConfig %s failed (%u)\r\n", kid->string, (unsigned)rc);
                             GPRS_ReplyServices(400, "setConfig rejected", "{}");
                             break;    /* 任一失败整体拒绝；落到统一出口释放 cJSON 树 */
                         }
@@ -416,7 +416,7 @@ void GPRS_ClockSync_OnNormal(void)
     GPRS_ClockSync_Reset();
     s_clock_warmup_pending = 1u;     /* 2. 打开热身计时标志 */
     s_clock_warmup_tick = g_sys_ms;  /* 3. 记下进入 NORMAL 的时刻 */
-    GPRS_Printf("[RTC] warm-up %ums before first timeSync\r\n",
+    DEBUG_UART_Printf("[RTC] warm-up %ums before first timeSync\r\n",
                 (unsigned)GPRS_CLOCK_WARMUP_MS);
 }
 
@@ -428,7 +428,7 @@ void GPRS_ClockSync_OnDownlink(void)
 
     s_clock_chan_ok = 1u; /* 使`Process()` 从“60 秒一帧探测、不消耗重试次数”切换到“15/30/60 秒正式重试” */
     s_clock_probe_cnt = 0u;
-    GPRS_Printf("[RTC] downlink confirmed, normal retry mode\r\n");
+    DEBUG_UART_Printf("[RTC] downlink confirmed, normal retry mode\r\n");
 
     if (s_clock_pending != 0u)
     {
@@ -464,7 +464,7 @@ static void GPRS_ClockSync_OnReply(cJSON *root)
        heartbeat is locked until the 24h timeout */
     if (cJSON_IsNumber(code) && (int)cJSON_GetNumberValue(code) != 0)
     {
-        GPRS_Printf("[RTC] timeSync failed, code=%d\r\n",
+        DEBUG_UART_Printf("[RTC] timeSync failed, code=%d\r\n",
                     (int)cJSON_GetNumberValue(code));
         s_clock_pending = 0u;
         NetLiveness_OnTimeSyncFail();
@@ -492,7 +492,7 @@ static void GPRS_ClockSync_OnReply(cJSON *root)
     s_clock_attempt_idx = 0u;
 
     NetLiveness_OnTimeSyncOk();      /* release first heartbeat 放行首帧心跳*/
-    GPRS_Printf("[RTC] timeSync ok\r\n");
+    DEBUG_UART_Printf("[RTC] timeSync ok\r\n");
 }
 
 void GPRS_ClockSync_Process(void)
@@ -529,7 +529,7 @@ void GPRS_ClockSync_Process(void)
             NetLiveness_OnTimeSyncFail();   /* feed the stuck-timeSync watchdog */
         }
 
-        GPRS_Printf("[RTC] channel unconfirmed, re-probe\r\n");
+        DEBUG_UART_Printf("[RTC] channel unconfirmed, re-probe\r\n");
         GPRS_ClockSync_IssueAttempt();
         return;
     }
@@ -541,7 +541,7 @@ void GPRS_ClockSync_Process(void)
 
     if ((uint8_t)(s_clock_attempt_idx + 1u) >= GPRS_CLOCK_MAX_ATTEMPTS)
     {
-        GPRS_Printf("[RTC] timeSync give up after %u attempts\r\n",
+        DEBUG_UART_Printf("[RTC] timeSync give up after %u attempts\r\n",
                     (unsigned)GPRS_CLOCK_MAX_ATTEMPTS);
         s_clock_pending = 0u;
         s_clock_attempt_idx = 0u;

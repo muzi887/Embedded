@@ -120,13 +120,13 @@ u8 g_ota_state = OTA_STATE_WAIT_NET;   /* OTA 状态机当前状态：上电先�
                                            （全局：gprs_rx.c 握手窗口判定也读写它，见改名表） */
 int gprs_return;                     /* gprs_rx_datas() 每轮返回码（OTA_RX_*） */
 
-/* ---- 分片喂狗等待（自合并版验证 main 沉淀，实机验证见《LCD重构.md》§7） ---- */
+/* ---- 分片喂狗等待 ---- */
 
 static u32 blink_cnt = 0;   /* 心跳计数：每次喂狗 +1 并翻转 LED_ERR；程序卡死时灯 1~2s 内停住 */
 
 /* 把长延时切成 ≤1s 的片，每片结束喂一次狗 + 翻灯；ms = 等待总时长（毫秒）。
-   单段 delay_ms(3000) 必超 IWDG 最坏窗口（2123ms，《WDG重构.md》）；正式 main 里
-   所有 ≥1s 的等待一律走本函数——等待即喂，不再逐处心算 */
+   delay_ms(3000) 三重问题：超 2123ms 最坏窗口、SysTick 24 位 LOAD 溢出（72MHz 上限 ≈1864ms，
+   实际只停 ≈1.14s，delay.c:104）、中途无喂狗点；故 ≤1s 节拍用 delay_ms（循环顶兜底，§5.1），>1s 一律走本函数 */
 static void s_WaitFeed(u16 ms)
 {
     while (ms >= 1000u)
@@ -249,7 +249,7 @@ int main(void)
                        link_loss_count, link_loss_max);
                 if (link_loss_count >= link_loss_max)
                 {
-                    Ota_ShowErrorHint();           /* 第3行"更新出错"（具体类型下面给） */
+                    Ota_ShowErrorHint();           /* 第3行"更新出错" */
                     printf("link lost too many times, boot old program\r\n");
                     OtaGiveUpAndRunApp(OTA_ERR_LINK);
                 }
@@ -465,6 +465,55 @@ int main(void)
 掉线重入 WAIT_NET 时清零的预算：`req_timeout_tick / req_retry_count / rx_err_count`；
 不清零的预算：`link_loss_count`（会话级，START_UPDATE 才重置）。
 
+### 5.1 喂狗覆盖与窗口余量
+
+正式 main 的喂狗点只有两层：**循环顶 `WDG_Feed()`（每圈一次，兜底）+ `s_WaitFeed()`（>1s 停留内部分片）**。
+因为 IWDG 最坏窗口只有 2123ms（`4 × 1990` @60kHz，《WDG重构.md》），所以判据不是"这段有没有用 `delay`"，
+而是"**从最近一次喂狗到这个分支的下一处喂狗，隔了多久**"。逐条对账：
+
+| 分支 | 圈内最长阻塞 | 到最近喂狗点的路径 | 余量 |
+|---|---|---|---|
+| WAIT_NET 周期发 AT | `delay_ms(300)` | `continue` → 循环顶 ≈300ms | ≈1.8s |
+| WAIT_NET AT 超时冷却 | `delay_ms(500)` | `continue` → 循环顶 ≈500ms | ≈1.6s |
+| AT_OK 等上线 | `delay_ms(200)` | `continue` → 循环顶 ≈200ms | ≈1.9s |
+| ONLINE 发版本前停顿 | `delay_ms(1000)` + LCD 绘制 | `break` → 循环顶 ≈1.1s | ≈1.0s |
+| HANDLE_REPLY 超时节拍 | `delay_ms(100)` | `break` → 循环顶 ≈100ms | ≈2.0s |
+| NO_UPDATE | `delay_ms(1000)` + LCD | `Boot_JumpToA1` 内 `boot.c:186` 喂狗 | ≈1.1s |
+| DOWNLOAD_DONE | 1000+500ms + 两次 LCD，含 `gprs_rx_datas` 内最多 200ms | **中间无喂狗点**，直达 `NVIC_SystemReset()` | ≈1.7~1.8s，**全篇最薄（约 0.3~0.4s）** |
+
+三条结论：
+
+1. **≤1s 的节拍/限速一律用 `delay_ms`**，不包 `s_WaitFeed`——`ms<1000` 时后者等价于
+   `delay_ms(ms)` + 一次喂狗，循环顶已经兜底，重复喂只会把喂狗点从 1 处扩散到 8 处，审代码反而更难，
+   而且会让 `blink_cnt` 在纯轮询里也涨，抹掉"cnt 在动 = 在等外部事件"这个读数含义；
+2. **>1s 的停留必须用 `s_WaitFeed`**，现在只有两处、都是 3000ms：`OtaGiveUpAndRunApp()` 里那次
+   （停留 3s 展示错误后跳 A1，其设计前提就是"不复位"，用 `delay_ms` 既超窗口又溢出不等于 3 秒）与
+   引导期错误补显示分支 `g_ota_lcd_err`（此时尚未开狗，喂狗为无害寄存器写，用它只为让"3 秒"语义唯一）；
+3. **`DOWNLOAD_DONE` 是唯一"直线中间没有喂狗点"的段**。真被咬也无实际危害——`flag` 已在
+   `gprs_rx_datas` 内落盘、下一步本来就是 `NVIC_SystemReset()`，最多少显示半秒「更新完毕」；
+   但若以后在这两个 `delay` 之间插打印、或 LCD 写变慢，应改成 `s_WaitFeed(1000); s_WaitFeed(500);`。
+
+### 5.2 升级闸的开关时机与启动代价
+
+`UPDATE_flag` 不是"有待装固件"的标记，而是"**这次上电要不要联网查版本**"的开关（`reg.h` 字段注释）。它的写入端比 `OTA_flag` 分散，四条路径分散在 boot 与 A1 两个工程里：
+
+| 动作 | 位置 | 写入值 |
+|---|---|---|
+| 出厂/24C02 空白播种 | `reg.c` 的 `Reg_SeedDefaults()` | 1 |
+| 平台开闸 | A1 `gprs_json.c` 的 config 通道 `OTAEnableFlagConfig` → `GPRS_SetUpdateValue(1)`，写 EEPROM 240 | 1 |
+| 安装成功 | `boot.c` 的 `Ota_CloseUpdateGate()` | 0 |
+| 自愈重搬成功 | `boot.c` 自愈分支的 `Ota_CloseUpdateGate()` | 0 |
+| **平台说已是最新** | `main.c` 的 NO_UPDATE 分支（本文档 §4） | **不写，保持原值** |
+
+最后一行是当前的设计缺口。它的代价很具体：闸=1 时每次上电都要走一遍 `WAIT_NET → AT_OK → ONLINE → SEND_VERSION → HANDLE_REPLY`，实测（2026-11-30 16:54 日志）从复位到跳 A1 约 **28 秒**；而闸=0 时只走 `Reg_ReadOtaInfo → Boot_Branch → 跳转`，约 **4 秒**。差 24 秒卡在联网上。
+
+两条路选一条（都不影响正确性，只影响启动体验）：
+
+1. **不改代码**：验证完由平台下发 `OTAEnableFlag:false` 把闸关回去。语义是"平台放行一次、用完由平台收回"，与 `Ota_CloseUpdateGate()` 的注释一致；
+2. **改一行**：在 NO_UPDATE 分支的 `Ota_ShowNoUpdate();` 之后补 `Ota_CloseUpdateGate();`。语义变成"设备自查一次、结论是已最新就自动关闸"，此后上电恢复 4 秒快启；下次平台要升级时再开闸即可。
+
+注意别把闸=0 读成"OTA 已废"：闸只控制**上电是否自动查**，安装分支（`Boot_Branch` 里 `flag==A2` 那条）不看闸，设备仍会照常把 A2 搬到 A1。
+
 ## 6. 与合并版验证 main 的差异
 
 | 项 | 合并版验证 main（现状） | 正式 main（本文档） |
@@ -496,7 +545,12 @@ int main(void)
 4. **掉线预算**：下载中途关服务器，反复 5 次 → 屏显「更新出错 + 连接中断」→ 进 A1；
 5. **看门狗**：状态机运行中注释循环顶 `WDG_Feed()`（此时无长 s_WaitFeed 在跑才能观察）→
    约 3s 复位 → 重启后 `wdg reset cause=1`；
-6. **观察点**：正常路径（闸=0）总耗时比 boot 原版多约 1.6s，见 §6 说明，属预期。
+6. **观察点**：正常路径（闸=0）总耗时比 boot 原版多约 1.6s，见 §6 说明，属预期；
+7. **NO_UPDATE 路径（闸=1 但版本已最新）**：平台把 `OTAEnableFlag` 置 1 → 断电重启 →
+   串口 `OTA_ver = xxx,1` 之后不再 `jump to a1!`，而是进状态机；`cjson_upgrade` 三行应是
+   `upgrade = 1 (allowed)` / `OTA_Info.OTA_ver = xxx (running version, same as target)` /
+   `DECISION = NO_UPDATE (version already up to date)`，**且不出现** `requesting first data block`。
+   这条路径专门验证版本闸生效（同一版本不重复下载），与 §5.2 的启动代价一起看。
 
 ## 8. 落盘前提与跨文档联动
 

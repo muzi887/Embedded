@@ -58,6 +58,6 @@
 #define GPRS_AT_WKMOD_LEN   18u
 
 /* ---- log helper: implemented in gprs_port.c (C90-safe, no variadic macro) ---- */
-void GPRS_Printf(const char *fmt, ...);
+void DEBUG_UART_Printf(const char *fmt, ...);
 
 #endif

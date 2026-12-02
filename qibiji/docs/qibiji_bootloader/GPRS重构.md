@@ -1246,7 +1246,9 @@ DECISION = NO_UPDATE (platform upgrade=0, upgrade not allowed)
 - `[2/3]`、`[3/3]` = 版本闸：`strcmp(OTA_Info.OTA_ver, ver->valuestring)`。本机 `V1.0.0` ≠ 平台目标 `261016` → 闸“命中不同”，但被 `[1/3]` 一票否决；
 - `size=0` = 平台没下发固件长度，`size>0` 且 `≤200KB` 才会进入包数换算（:514）；`blocks` 字段设备不使用（总包数由 size/512 自算）。
 
-**现场要注意的一点**：平台目标版本 `261016` 与本机上报格式 `V1.0.0` 不同源（像是固件 ID/构建号）。版本闸是纯字符串比较，一旦平台把 `upgrade` 置 1，设备会立即判定“版本不同”并开始下载；而装完新固件上报的仍是 `V1.0.0`，与 `261016` 依旧不等 → **存在每次上电都判“需升级”的重复下载风险**。推进到下载联测前，建议平台把目标版本字段填成与设备上报一致的 `Vx.y.z`。
+**现场要注意的一点**：平台目标版本 `261016` 与本机上报格式 `V1.0.0` 不同源（像是固件 ID/构建号）。版本闸是纯字符串比较，一旦平台把 `upgrade` 置 1，设备会立即判定“版本不同”并开始下载；而装完新固件上报的仍是 `V1.0.0`，与 `261016` 依旧不等 → **存在每次上电都判“需升级”的重复下载风险**。
+
+> 这条风险已在 2026-11-30 的实机上复现并修掉，收敛过程与最终闭环见 §6.6。**结论：版本串必须两处同名**——平台固件版本号 = 应用 `APP_FW_VERSION`。
 
 ### 6.4 三轮对照：模组会话跨 MCU 复位保持（2026-11-30 10:35 实机）
 
@@ -1293,9 +1295,67 @@ DECISION = NO_UPDATE (platform upgrade=0, upgrade not allowed)
 
 | # | 现象 | 根因 | 归属 |
 |---|---|---|---|
-| 1 | 下载完复位重跑，停在 `HANDLE_REPLY` 空转，既不安装也不重下 | 验证 main 没有安装分支；重启后 `cjson_pub_version` 因 `flag≠A1` 报 `v0.0.0`（gprs_rx.c:716~719，注释已写明“待安装期间 OTA_ver 是目标版本”），平台据此重推 `upgrade=1`；而 `cjson_upgrade` 拿 `OTA_Info.OTA_ver`(=261020) 与目标 261020 比 → `version_same=1` → `NO_UPDATE`（gprs_rx.c:505/546） | **main 安装分支（阶段 11）**：必须在版本闸之前判 `flag==A2` 直接安装，装完把 flag 改回 A1 再上报 |
+| 1 | 下载完复位重跑，停在 `HANDLE_REPLY` 空转，既不安装也不重下 | 验证 main 没有安装分支；重启后 `cjson_pub_version` 因 `flag≠A1` 报 `v0.0.0`（gprs_rx.c:716~719，注释已写明“待安装期间 OTA_ver 是目标版本”），平台据此重推 `upgrade=1`；而 `cjson_upgrade` 拿 `OTA_Info.OTA_ver`(=261020) 与目标 261020 比 → `version_same=1` → `NO_UPDATE`（gprs_rx.c:505/546） | **main 安装分支（阶段 11）**：必须在版本闸之前判 `flag==A2` 直接安装，装完把 flag 改回 A1 再上报。✅ **2026-11-30 16:11 已闭环**：`OTA_ver = 261020,a2a2a2a2,0` → `loading progarm file A1` → `write progarm file success` → A1 跑 `app v2.0`，随后 `a1a1a1a1`、`OTA_enable-- = 0` |
 | 2 | 复位后 `cause=0`，看着像上电 | `NVIC_SystemReset()` 读回来也是 0（L5661），与上电不可区分 | 判据订正：`cause=1` 才能确定 IWDG；`0` 只能记“上电或软件复位” |
 | 3 | 热启动 `GPRS is online!` 已打印，`alive` 行却一直 `online=0` | `g_gprs_online` 只在 `EXTI9_5_IRQHandler` 的边沿置 1（4G.c:83）；热启动 PC5 早已为高、没有跳变 → 不触发。main 判上线用的是电平 `GPRS_LINK_STATUS`，所以流程没受影响 | 后续任何依赖 `g_gprs_online` 的掉线判断，热启动后都会误判；判活建议统一用电平，或启动时补读一次 |
+
+### 6.6 版本闸闭环：让 `APP_FW_VERSION` 与平台版本同名（2026-11-30 16:49~16:58 实机）
+
+§6.3 留的重复下载风险，在 A1（`qibiji_zxl`）换成新固件后立刻具象化了：
+
+```text
+boot 下载 261020 → 收尾把 "261020" 写进 EEPROM OTA_ver     → 复位后 boot 判定「相同」✅
+A1 启动 → GPRS_SyncOtaVersion() 发现 EEPROM≠APP_FW_VERSION
+        → 无条件覆盖成 "V1.0.0"                          → 平台版本号被改掉 ❌
+下次上电（闸=1）→ boot 上报 V1.0.0 ≠ 261020 → 再下一遍 144 包
+```
+
+根因不在比较逻辑，而在**同一份二进制有两个 ID**：平台 `HardwareVersion = 261020`，应用自称 `V1.0.0`。`GPRS_SyncOtaVersion()`（A1 侧 `gprs_json.c:159-190`）是**无条件覆盖写**，所以 EEPROM 里的版本号最终由应用宏决定——它比平台旧，就把 boot 刚写好的新号改回去。
+
+**修法：把 `qibiji_zxl` 的 `APP_FW_VERSION` 从 `"V1.0.0"` 改成 `"261020"`**（一行宏，平台与 boot 都不用动）。改完三处同源：
+
+| 位置 | 值 | 谁在读 |
+|---|---|---|
+| `APP_FW_VERSION` 宏 | `261020` | `getFirmware` 应答（`gprs_json.c:301` 用宏拼串）→ 平台看到的就是它 |
+| EEPROM `OTA_ver` @ 80 | `261020` | boot 的版本闸 `strcmp(OTA_Info.OTA_ver, paras.version)` |
+| 平台 `HardwareVersion` | `261020` | putVersion 回包 `paras.version` |
+
+实机五步验证（同一台设备，串口日志）：
+
+| 时刻 | 日志 | 读数 |
+|---|---|---|
+| 16:49:32 | `OTA_ver = V1.0.0,a1a1a1a1,0` | boot 读到的还是改前的旧值（此时 A1 仍是旧固件），符合预期 |
+| 16:49:36 | `[OTA] OTA_ver synced to 261020` | `GPRS_SyncOtaVersion()` 写 + 回读成功；随后 `gate param load` → `mqtt load`，印证 main 的 93→94→95 调用次序 |
+| 16:52:47 | `OTA_ver = 261020,a1a1a1a1,0` | **断电重上电**后 EEPROM 仍是 261020 → 落盘生效、boot 能读到 |
+| 16:56:50 | `config` 通道 `OTAEnableFlagConfig` + `params.OTAEnableFlag:true` → `[OTA] UPDATE_flag set to 1` | 平台经 A1 打开升级闸（写 EEPROM 240，回读校验后应答 `{"updateFlag": true}`） |
+| 16:58:13 | 平台 `getFirmware` → 设备回 `{"version": "261020"}` | 平台侧拿到的设备版本已与目标一致 |
+
+`OTA_ver = …, …` 的三个字段来自 `reg.c:82` 的 `printf("OTA_ver = %s,%x,%d", ver, OTA_flag, UPDATE_flag)`，所以第三位就是升级闸；**读它是判断"这次上电会不会联网"最快的一眼**。
+
+#### 6.6.1 还剩一步没在实机上走通
+
+上述日志里闸一直是 0 或刚被置 1 但未重启，所以 `cjson_upgrade` 的版本闸（`OTA_Info.OTA_ver == 目标` → `NO_UPDATE`）**尚未真正执行过**。验收判据（重启后应在串口依次出现）：
+
+```text
+OTA_ver = 261020,a1a1a1a1,1
+cjson_upgrade: [1/3] platform upgrade = 1 (allowed)
+cjson_upgrade: [3/3] OTA_Info.OTA_ver = 261020 (running version, same as target)
+cjson_upgrade: DECISION = NO_UPDATE (version already up to date)
+```
+
+关键是 **`same as target` + `NO_UPDATE`，且不出现 `requesting first data block`**；若反而出 `START_UPDATE`，就回头核 `[2/3]` 打印的平台目标版本号到底是多少。
+
+#### 6.6.2 两条长期规矩
+
+1. **发版必须两处同名**：平台 `HardwareVersion` 与 `APP_FW_VERSION` 一字不差（`strcmp` 比，大小写、空格、前缀全算差异）。只改平台不改应用 → A1 一启动就把 EEPROM 改回旧号，又一轮重复下载。
+2. **升级闸是"查一次"的开关，不是"待装固件"标记**：它只决定上电是否联网核查，`flag==A2` 的安装分支不看它。开关时机与"NO_UPDATE 不自动关闸导致每次上电多花 20~30 秒"的代价，见《Main重构.md》§5.2。
+
+#### 6.6.3 顺带发现的两个 A1 侧缺陷（未改代码）
+
+| # | 现象 | 成因 | 影响 |
+|---|---|---|---|
+| 1 | config 回执里 `"serviceCode":"OTAEnableFlagCo"`，比下发的 `OTAEnableFlagConfig` 少 2 字符 | `gprs.h` 的 `JSON_HDR_SERVICECODE_LEN = 16`，`gprs_json.c` 用 `sizeof-1 = 15` 拷贝；该字段原为 service 通道设计（最长的 `setUpdateValue` 仅 14 字符），装不下 17 字符的 configCode | 平台若按 `serviceCode` 匹配回执会认不出（实测本次未重发，说明它按 `id` 匹配）。修法：长度放到 24，或 config 通道另存 `configCode` 字段 |
+| 2 | `getFirmware` 应答取的是**编译期宏**，不是 EEPROM `OTA_ver` | `gprs_json.c:301` 直接拼 `APP_FW_VERSION` | 平时两者同源无碍；一旦有人只改 EEPROM 或只改宏，平台看到的版本与 boot 判定用的版本会不一致，排查时容易对不上 |
 
 ## 7. 数据流（一次完整 OTA 下载）
 
@@ -1488,5 +1548,8 @@ int main(void)
 |---|---|
 | 《Main重构.md》§4 | 占位接口逐名核对——本文全部定案（`gprs_rx_datas/At_init/cjson_pub_version/gprs_rx_defer_pending/gprs_download_pending/gprs_resend_last_request/gprs_download_context_reset/OTA_RX_*` 与占位一致，无需改写）；GPRS 落盘后 main 即可编译 |
 | 《上电版本询问链路实现解读.md》§11 | 由“预判”改写为 START_UPDATE 实测（§6.5 的下载时间线与“装不了也不重下”分析已同步） |
+| 《上电版本询问链路实现解读.md》§9/§11 | 补 NO_UPDATE 后不关闸的启动代价（2026-11-30），并指向本文 §6.6 的版本串闭环 |
+| 《Main重构.md》§5.2 | 新增“升级闸的开关时机与启动代价”（四条写入路径 + 闸=1 每次上电多 24s + 两种处理），与本文 §6.6.2 互指 |
+| 《Main重构.md》§7 | 新增第 7 条验证：闸=1 且版本相同时应得 `NO_UPDATE`、不发起首包 |
 | 《模块迁移顺序.md》 | 阶段 10 行指向本文档（本次同步更新） |
 | Keil 工程 | 新增分组：HARDWARE/GPRS（gprs_tx.c/gprs_rx.c）、HARDWARE/MALLOC、HARDWARE/CRC16、HARDWARE/cJSON、HARDWARE/DS1302；gprs.h 头文件路径加入 Include Paths |

@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>TJC4827T143 液晶屏页面设计（qibiji_zxl 换屏方案）</title>
+<style>
+  body { background:#12161c; color:#d8e2ee; font-family:"Microsoft YaHei",sans-serif; margin:0; padding:32px; line-height:1.6; }
+  h1 { font-size:24px; border-bottom:2px solid #ffc000; padding-bottom:10px; }
+  h2 { font-size:20px; color:#ffc000; margin-top:44px; }
+  h3 { font-size:16px; color:#7ecbff; }
+  table { border-collapse:collapse; width:100%; margin:12px 0; font-size:13px; }
+  th,td { border:1px solid #3a4552; padding:6px 10px; text-align:left; vertical-align:top; }
+  th { background:#1d2530; color:#ffc000; }
+  tr:nth-child(even) td { background:#171d26; }
+  code { background:#1d2530; color:#7ecbff; padding:1px 6px; border-radius:3px; font-family:Consolas,monospace; font-size:13px; }
+  .note { background:#1a2430; border-left:4px solid #ffc000; padding:10px 14px; margin:14px 0; font-size:13px; }
+  .warn { background:#2a1d1d; border-left:4px solid #e74c3c; padding:10px 14px; margin:14px 0; font-size:13px; }
+
+  /* ---------- 屏幕外壳 ---------- */
+  .bezel { display:inline-block; background:#2b2f36; padding:10px; border-radius:10px; margin:16px 0; box-shadow:0 4px 16px rgba(0,0,0,.5); }
+  .screen { position:relative; width:480px; height:272px; background:#0b1e33; overflow:hidden; font-size:12px; }
+  .screen * { position:absolute; box-sizing:border-box; }
+
+  /* 页签栏 */
+  .tabbar { left:0; top:0; width:480px; height:44px; background:#081527; border-bottom:2px solid #27547d; }
+  .tab { width:96px; height:44px; line-height:44px; text-align:center; color:#7d9ab8; font-size:15px; top:0; }
+  .tab.active { background:#14304d; color:#ffffff; border-bottom:3px solid #ffc000; }
+  .title { right:8px; top:50px; color:#3d5a78; font-size:11px; }
+
+  /* 卡片 */
+  .card { background:#14304d; border:1px solid #27547d; border-radius:6px; }
+  .lbl { color:#8fa8c0; font-size:14px; }
+  .big { color:#eaf2fb; font-size:40px; font-weight:bold; }
+  .unit { color:#8fa8c0; font-size:20px; }
+  .divider { width:1px; background:#27547d; }
+
+  /* 配置页行 */
+  .setrow { left:8px; width:464px; height:62px; background:#14304d; border:1px solid #27547d; border-radius:6px; }
+  .setval { right:16px; color:#ffc000; font-size:26px; font-weight:bold; text-align:right; }
+  .setunit { color:#8fa8c0; font-size:15px; }
+  .hintbtn { background:#1d3a5c; border:1px solid #35608d; border-radius:4px; color:#a9c6e4; font-size:12px; text-align:center; line-height:26px; }
+
+  /* 限位块 */
+  .limblock { width:204px; height:118px; border-radius:8px; text-align:center; line-height:118px; font-size:30px; font-weight:bold; background:#14304d; border:2px solid #27547d; color:#52708e; }
+  .limblock.on { background:#7a1f1f; border-color:#e74c3c; color:#ffffff; }
+
+  /* 信号格 / 双态灯圆点（示意） */
+  .sigbars { left:16px; top:20px; }
+  .sigbar { position:absolute; bottom:0; width:22px; background:#2a3c52; border-radius:2px 2px 0 0; }
+  .sigbar.lit { background:#2ecc71; }
+  .lamp { width:22px; height:22px; border-radius:50%; background:#555; display:inline-block; }
+</style>
+</head>
+<body>
+
+<h1>TJC4827T143 液晶屏页面设计</h1>
+<p><b>依据</b>：qibiji_zxl <code>HARDWARE/LCD12864/lcd_pages.c</code>（业务层重构版）的 5 页结构 —— 控制 / 配置 / 网络 / 设备 / 限位。<br>
+<b>目标屏</b>：陶晶驰 TJC4827T143，480×272，串口 115200，USART HMI 编辑。<br>
+<b>原则</b>：页面内容与 12864 一一对应，只做「排版升级 + 触屏增强」；物理按键语义不变，STM32 侧仅在「值变化」时发串口（不再需要 500ms 兜底重绘）。</p>
+
+<h2>1. 总体结构</h2>
+<table>
+<tr><th>页号</th><th>TJC 页面名</th><th>对应 12864 页</th><th>内容</th><th>动态数据</th></tr>
+<tr><td>1</td><td><code>main</code></td><td>PAGE_HOME 控制</td><td>电流 / 电压 / 开度 / 状态 / 流量(预留)</td><td>5 项，值变化即发</td></tr>
+<tr><td>2</td><td><code>set</code></td><td>PAGE_SET 配置</td><td>上限位 / 堵转电流 / 校准</td><td>3 项 + 校准状态三态</td></tr>
+<tr><td>3</td><td><code>net</code></td><td>PAGE_G4G 网络</td><td>信号 / CCID / 在线状态</td><td>3 项</td></tr>
+<tr><td>4</td><td><code>dev</code></td><td>PAGE_DEV 设备</td><td>编号 / 版本 / 升级</td><td>3 项（低频）</td></tr>
+<tr><td>5</td><td><code>limit</code></td><td>PAGE_OP 限位</td><td>上限位 / 下限位 指示</td><td>2 个开关量</td></tr>
+</table>
+
+<div class="note"><b>导航双通道</b>：① 物理按键保持 zxl 现状（<code>KEY_SET</code> 上一页、<code>KEY_CANCEL</code> 下一页、<code>KEY_STOP</code> 回首页，首页 UP/DOWN/STOP 控电机，<code>LCD_PAGES_IsHome()</code> 闸门照旧）；② 触屏点页签也能翻页。两个方向都要上报页号（见 §8 协议），MCU 侧维护「当前页」单一事实源，<b>谁发起切换，谁就不回发确认</b>，防止回环。</div>
+
+<h2>2. 公共元素：页签栏（5 页共用）</h2>
+<p>12864 顶部的「横幅点阵字 + 分隔线 + 5 段进度条」整体替换为一排 5 个按钮控件（每个 96×44，占顶部 44px）。当前页按钮高亮（黄底条），其余灰字。</p>
+
+<div class="bezel"><div class="screen">
+  <div class="tabbar"></div>
+  <div class="tab active" style="left:0">控制</div><div class="tab" style="left:96px">配置</div><div class="tab" style="left:192px">网络</div><div class="tab" style="left:288px">设备</div><div class="tab" style="left:384px">限位</div>
+</div></div>
+
+<table>
+<tr><th>控件</th><th>类型</th><th>坐标 (x,y,w,h)</th><th>说明</th></tr>
+<tr><td><code>bTab0</code>~<code>bTab4</code></td><td>按钮（双态图可选）</td><td>(0/96/192/288/384, 0, 96, 44)</td><td>按下事件：<code>page main</code> … <code>page limit</code>。颜色：<b>当前页签</b> 字色 <code>pco</code>=<b>65535</b>（白，选中态）；<b>未选中页签</b> <code>pco</code>=<b>31959</b>（灰蓝 #7D9AB8）；底色 <code>bco</code>/<code>bco2</code>=<b>2212</b>（页签栏背景 #081527，按钮与栏融为一体）；<code>bco2</code> 想要按压反馈可改填 <b>4489</b>（卡片蓝灰）。选中态还可以靠下行 <code>jTabN</code> 黄底条标记，比改字色更醒目</td></tr>
+<tr><td><code>jTabN</code>（黄底条）</td><td>进度条</td><td>(当前页签 x, 40, 96, 4)</td><td><code>sta</code>=单色；<code>bco</code>/<code>bco2</code>=与页签同底色 <b>2212</b>；<code>pco</code>/<code>pco2</code>=<b>65024</b>（琥珀黄 #FFC000）；<code>val</code>=100。进度条不占触控，不影响按钮按下事件；每页只放一根，压在当前页签下</td></tr>
+</table>
+
+<h2>3. 页面 1：<code>main</code> 控制页（对应 homepage）</h2>
+<p>12864 上的三行文字拆成 4 张卡片；「开度 + 状态字」共用一行的老排版拆开，各自给大号数字。</p>
+
+<div class="bezel"><div class="screen">
+  <div class="tabbar"></div>
+  <div class="tab active" style="left:0">控制</div><div class="tab" style="left:96px">配置</div><div class="tab" style="left:192px">网络</div><div class="tab" style="left:288px">设备</div><div class="tab" style="left:384px">限位</div>
+
+  <div class="card" style="left:8px;top:52px;width:228px;height:100px"></div>
+  <div class="lbl" style="left:20px;top:60px">电机电流</div>
+  <div class="big" style="left:20px;top:82px;color:#ffc000">1.6</div><div class="unit" style="left:110px;top:118px">A</div>
+  <div class="divider" style="left:122px;top:66px;height:76px"></div>
+  <div class="lbl" style="left:136px;top:60px">电源电压</div>
+  <div class="big" style="left:136px;top:82px;color:#35d0ff">12.6</div><div class="unit" style="left:212px;top:118px">V</div>
+
+  <div class="card" style="left:244px;top:52px;width:228px;height:100px"></div>
+  <div class="lbl" style="left:256px;top:60px">闸门开度</div>
+  <div class="big" style="left:256px;top:80px;color:#2ecc71">100</div><div class="unit" style="left:352px;top:116px">%</div>
+  <div style="left:256px;top:128px;width:200px;height:12px;background:#0b1e33;border:1px solid #27547d;border-radius:3px"></div>
+  <div style="left:257px;top:129px;width:198px;height:10px;background:#2ecc71;border-radius:2px"></div>
+
+  <div class="card" style="left:8px;top:162px;width:464px;height:100px"></div>
+  <div class="lbl" style="left:20px;top:172px">运行状态</div>
+  <div style="left:20px;top:198px;color:#2ecc71;font-size:34px;font-weight:bold">全开</div>
+  <div class="divider" style="left:210px;top:176px;height:76px"></div>
+  <div class="lbl" style="left:226px;top:172px">流量（预留）</div>
+  <div style="left:226px;top:204px;color:#52708e;font-size:24px">0.0 <span style="font-size:16px">m³/s</span></div>
+</div></div>
+
+<table>
+<tr><th>控件名</th><th>类型</th><th>坐标 (x,y,w,h)</th><th>属性 / 数据来源</th></tr>
+<tr><td><code>tLCur</code></td><td>文本（静态·名字）</td><td>(20, 58, 100, 22)</td><td><code>txt="电机电流"</code>；<code>pco</code>=<b>36184</b> 灰、<code>bco</code>=<b>4489</b>（与卡片底同色）；一次性设死，MCU 不发</td></tr>
+<tr><td><code>nCur</code></td><td>数字 xfloat（1 位小数）</td><td>(20, 82, 100, 48)</td><td>MCU 发 <code>main.nCur.val=16</code>（内部 0.1A，vval0=0.1）；字色 <code>pco</code>=<b>65024</b>（#FFC000）</td></tr>
+<tr><td><code>tUCur</code></td><td>文本（静态·单位）</td><td>(108, 116, 24, 22)</td><td><code>txt="A"</code>；<code>pco</code>=<b>36184</b>、<code>bco</code>=<b>4489</b>。与 nCur 矩形右下角重叠：数值左对齐显示，右下角是留白，实际不冲突；若显示顶字就把 nCur 的 w 收窄到 88</td></tr>
+<tr><td><code>tLVol</code></td><td>文本（静态·名字）</td><td>(136, 58, 96, 22)</td><td><code>txt="电源电压"</code>；同 tLCur 配色</td></tr>
+<tr><td><code>nVol</code></td><td>数字 xfloat（1 位小数）</td><td>(136, 82, 96, 48)</td><td><code>main.nVol.val=126</code>（0.1V）；字色 <code>pco</code>=<b>13983</b>（#35D0FF）</td></tr>
+<tr><td><code>tUVol</code></td><td>文本（静态·单位）</td><td>(212, 116, 24, 22)</td><td><code>txt="V"</code>；同 tUCur 配色，重叠处理同上</td></tr>
+<tr><td><code>tLKaidu</code></td><td>文本（静态·名字）</td><td>(256, 58, 110, 22)</td><td><code>txt="闸门开度"</code>；同 tLCur 配色</td></tr>
+<tr><td><code>nKaidu</code></td><td>数字 xint 整数</td><td>(256, 80, 110, 48)</td><td><code>main.nKaidu.val=100</code>（0~100）；字色 <code>pco</code>=<b>11886</b>（#2ECC71）</td></tr>
+<tr><td><code>tUKaidu</code></td><td>文本（静态·单位）</td><td>(348, 114, 28, 24)</td><td><code>txt="%"</code>；同 tUCur 配色</td></tr>
+<tr><td><code>jKaidu</code></td><td>进度条 j</td><td>(256, 128, 200, 12)</td><td><code>main.jKaidu.val=100</code>（0~100，与 nKaidu 同源）；填充 <code>pco</code>/<code>pco2</code>=<b>11886</b>，空槽 <code>bco</code>/<code>bco2</code>=<b>4489</b></td></tr>
+<tr><td><code>tLState</code></td><td>文本（静态·名字）</td><td>(20, 170, 100, 22)</td><td><code>txt="运行状态"</code>；同 tLCur 配色</td></tr>
+<tr><td><code>tState</code></td><td>文本</td><td>(20, 198, 180, 50)</td><td><code>main.tState.txt="全开"</code>；随值发 <code>pco</code>：<b>上升</b>=11886（绿）/ <b>下降</b>=65024（琥珀黄）/ <b>全开</b>=11886、<b>全关</b>=33（深蓝）/ <b>停止</b>=33840（灰）</td></tr>
+<tr><td><code>tLFlow</code></td><td>文本（静态·名字）</td><td>(226, 170, 120, 22)</td><td><code>txt="流量（预留）"</code>；同 tLCur 配色</td></tr>
+<tr><td><code>nFlow</code></td><td>数字 xfloat（1 位小数）</td><td>(226, 198, 130, 48)</td><td>预留，静态 <code>0.0</code>；字色暂 <code>pco</code>=<b>21393</b>（#52708E 灰，表示未接）——接流量传感器后 MCU 发 <code>main.nFlow.val=xx</code>（0.1m³/s 内部值，vval0=0.1）并点亮 <code>pco</code>（建议青 13983）</td></tr>
+<tr><td><code>tUFlow</code></td><td>文本（静态·单位）</td><td>(348, 226, 70, 22)</td><td><code>txt="m³/s"</code>；同 tUCur 配色。注意上标 ³：若屏上显成乱码/缺字，改用 <code>"m3/s"</code>（TJC 字库是否含 ³ 取决于字库字符集）</td></tr>
+</table>
+<p class="note">卡片标签小字（电流/电压/开度/状态/流量 等灰色标签，即 <code>tL*</code>/<code>tU*</code> 系列）<code>pco</code>=<b>36184</b>（#8FA8C0）；大数字默认白 <code>pco</code>=<b>65535</b>；卡片底色 <code>bco</code>=<b>4489</b>（#14304D）；页面背景 <code>bco</code>=<b>2278</b>（#0B1E33）。全部色值汇总见 §10 颜色参数总表。<b>名字/单位控件都是静态文本</b>：设一次 txt 就行，MCU 只发数值控件（nCur/nVol/nKaidu/jKaidu/tState），不发 tL*/tU*；nFlow 为预留位，接入传感器前 MCU 不发。</p>
+<p class="note">状态字语义沿用 <code>kaiduVal()</code> 的判据（UP→上升、DOWN→下降、STOP→看限位标志出 全开/全关/停止），只是换了个更大更直观的载体。</p>
+
+<h2>4. 页面 2：<code>set</code> 配置页（对应 setpage）</h2>
+<p>12864 上最复杂的「光标 → 编辑 → 确认」按键状态机，在触屏上大幅简化：<b>点哪行改哪行</b>，弹数字键盘输入，确定后发参数给 MCU。原来的 <code>'- &gt;'</code> 光标、<code>'*'</code> 编辑标记、UP/DOWN 步进、1Hz 闪烁全部退役。</p>
+
+<div class="bezel"><div class="screen">
+  <div class="tabbar"></div>
+  <div class="tab" style="left:0">控制</div><div class="tab active" style="left:96px">配置</div><div class="tab" style="left:192px">网络</div><div class="tab" style="left:288px">设备</div><div class="tab" style="left:384px">限位</div>
+
+  <div class="setrow" style="top:52px"></div>
+  <div class="lbl" style="left:24px;top:74px;font-size:18px">上限位（mm）</div>
+  <div class="setval" style="top:70px">2000</div>
+
+  <div class="setrow" style="top:122px"></div>
+  <div class="lbl" style="left:24px;top:144px;font-size:18px">堵转电流（A）</div>
+  <div class="setval" style="top:140px">30.0</div>
+
+  <div class="setrow" style="top:192px"></div>
+  <div class="lbl" style="left:24px;top:214px;font-size:18px">自动校准</div>
+  <div style="position:absolute;left:150px;top:214px;font-size:18px;line-height:36px;color:#2ecc71">已校准</div>
+  <div class="hintbtn" style="right:16px;top:206px;width:120px;height:36px;line-height:36px">启动校准</div>
+</div></div>
+
+<table>
+<tr><th>控件名</th><th>类型</th><th>坐标 (x,y,w,h)</th><th>属性 / 交互</th></tr>
+<tr><td><code>xMax</code></td><td>文本（输入方式=键盘）或 xfloat</td><td>行内右侧 (约 320, 66, 140, 40)</td><td>点击弹数字键盘；确定事件发 <code>W0=&lt;值&gt;</code>（mm，0~9999）。MCU 回发 <code>set.xMax.txt="2000"</code> 确认</td></tr>
+<tr><td><code>xStall</code></td><td>同上（1 位小数）</td><td>(约 320, 136, 140, 40)</td><td>确定事件发 <code>W1=&lt;值&gt;</code>（0.1A，0~999，如 30.0A 发 300）。对应内部堵转阈值 mA = 值×100</td></tr>
+<tr><td><code>tCal</code></td><td>文本（工具箱「文本」控件，做法见下）</td><td>(150, 206, 110, 36)</td><td>显示电机<b>真实状态</b>三态（沿用 zxl 判据），落地款为「彩字」：<code>bco</code>=页面背景色一次设死，颜色随状态发 <code>pco</code>（字色）——未校准=灰 <b>33840</b> / 校准中=红 <b>63488</b> / 已校准=绿 <b>11886</b>（后两个已实测验证）。「徽标」效果做法：<code>sta</code>=单色、<code>font</code> 选 16 号居中即可，不需要专用控件。注意：设计稿里徽标的<b>圆角+描边</b>是 HTML 特效，TJC 文本控件没有边框/圆角属性</td></tr>
+<tr><td><code>bCal</code></td><td>按钮</td><td>(330, 206, 126, 36)</td><td>点击发 <code>W2=1</code> 启动校准（再点发 <code>W2=0</code> 取消，按钮文字 启动校准/取消 切换）。颜色：<code>bco</code>=<b>2212</b>（深蓝底）、<code>bco2</code>=<b>4489</b>（按压变浅反馈）、<code>pco</code>/<code>pco2</code>=<b>65535</b> 白字。设计稿的描边空芯款 TJC 按钮做不出来，实心深蓝块就是落地形态；真要描边观感，自制一张带边框的 PNG 用双态图片按钮</td></tr>
+<tr><td><code>kb0</code></td><td>键盘对象（浮动）</td><td>居中弹出</td><td>数字键盘 0~9 + 删除 + 确定；确定后自动隐藏</td></tr>
+</table>
+<div class="warn"><b>校准行注意</b>：zxl 里这一行显示的是 <code>DCMOTOR_IsCalibrating/IsCalibrated</code> 的真实状态，不是简单的开关量。所以屏上把它拆成「状态徽标 + 触发按钮」两个控件，MCU 在状态迁移时回发 <code>set.tCal.txt=...</code>，不要做成双态开关。</div>
+<div class="warn"><b>校准行遮挡问题</b>：三个控件同排时若「自动校准」标签盖住 tCal/bCal，是两条规则叠加——① 层级=添加顺序，<b>后加的在顶层</b>，带实心底色的标签最后加就会遮住先加的控件（修法：删标签，按「标签→tCal→bCal」顺序重加）；② 标签宽度太大与 tCal 物理重叠（修法：标签收成 (24,206,100,36)，右边缘 124 &lt; tCal 左边缘 150）。功能控件之间不要互相重叠，<b>故意叠层的唯一场景</b>是装饰件压功能件（如黄底条压页签）。</div>
+<div class="note"><b>落盘时机</b>：键盘确定 → 屏发 <code>W0/W1</code> → MCU 收到后写 RAM 参数 + EEPROM（沿用现有落盘与换算逻辑），再回发显示值。参数合法性（上限/步进钳位）继续由 MCU 侧把守，屏端只做输入。</div>
+<h3>校准行事件代码（bCal）</h3>
+<p>前置：页面上加一个<b>变量控件</b> <code>vaCal</code>（工具箱「变量」），作屏幕侧校准开关标志。<code>tCal</code> 是纯文本、<b>不写任何事件代码</b>，三态全靠 MCU 回发。</p>
+<pre>bCal 按下事件：
+vaCal.val=vaCal.val+1
+if(vaCal.val==1)
+{
+    bCal.txt="取消"
+    printh 57 32 3D 31 0D 0A    // 发 "W2=1\r\n"，启动校准
+}else
+{
+    vaCal.val=0
+    bCal.txt="启动校准"
+    printh 57 32 3D 30 0D 0A    // 发 "W2=0\r\n"，取消校准
+}</pre>
+<p><code>printh</code> 参数即 ASCII 的十六进制：W=57、2=32、==3D、1=31、0=30、\r\n=0D 0A，与 MCU 侧 ASCII 行协议对接。</p>
+<p><b>MCU 回发 tCal 状态</b>（<b>已实测验证</b>，末尾 3 个 FF）：</p>
+<pre>set.tCal.txt="校准中"
+set.tCal.pco=63488
+set.tCal.txt="已校准"
+set.tCal.pco=11886</pre>
+<p>即 <b>txt + pco 成对发</b>：校准中=红 63488、已校准=绿 11886；未校准按同口径 <code>set.tCal.txt="未校准"</code> + <code>set.tCal.pco=33840</code>（灰）。tCal 落地款是「<b>彩字</b>」——颜色发 <code>pco</code>（字色），<code>bco</code> 填页面背景色一次设死、运行中不发。发送方式：两条指令<b>背靠背连续发</b>，每条各自带 FF FF FF 结尾，中间不加延时（屏幕按顺序执行，肉眼同时生效）；红线是<b>不能共用一个结尾</b>。引号必须是<b>英文半角直引号</b>，中文全角引号 “” 会报 1A「变量名无效」。中文编码注意：TJC 字库按 GB2312/GBK 取字，Keil 源文件须保持 GB2312 编码，转成 UTF-8 后发的中文会变乱码。</p>
+<p><b>收尾复位（必须）</b>：校准状态的权威在 MCU，屏幕上的 <code>vaCal</code> 和按钮文字只是影子——MCU 报告校准结束（成功或失败）时必须同时发 <code>set.bCal.txt="启动校准"</code> + <code>set.vaCal.val=0</code>，否则屏上「取消」与真实状态脱节。</p>
+
+<h2>5. 页面 3：<code>net</code> 网络页（对应 G4gpage）</h2>
+<p>480 宽的屏终于能放下完整 CCID，不再需要「后 10 位」省略显示；信号从两位数字升级为 5 格信号条。</p>
+
+<div class="bezel"><div class="screen">
+  <div class="tabbar"></div>
+  <div class="tab" style="left:0">控制</div><div class="tab" style="left:96px">配置</div><div class="tab active" style="left:192px">网络</div><div class="tab" style="left:288px">设备</div><div class="tab" style="left:384px">限位</div>
+
+  <div class="card" style="left:8px;top:52px;width:200px;height:110px"></div>
+  <div class="lbl" style="left:20px;top:60px">信号强度</div>
+  <div class="sigbars" style="left:24px;top:158px;width:170px;height:0">
+    <div class="sigbar lit" style="left:0;width:26px;height:24px"></div>
+    <div class="sigbar lit" style="left:36px;width:26px;height:42px"></div>
+    <div class="sigbar lit" style="left:72px;width:26px;height:60px"></div>
+    <div class="sigbar lit" style="left:108px;width:26px;height:78px"></div>
+    <div class="sigbar" style="left:144px;width:26px;height:96px"></div>
+  </div>
+  <div style="left:150px;top:60px;color:#7d9ab8;font-size:14px">CSQ 24</div>
+
+  <div class="card" style="left:216px;top:52px;width:256px;height:110px"></div>
+  <div class="lbl" style="left:228px;top:60px">平台连接</div>
+  <div class="lamp" style="left:230px;top:92px;background:#2ecc71"></div>
+  <div style="left:264px;top:86px;color:#2ecc71;font-size:30px;font-weight:bold">在线</div>
+
+  <div class="card" style="left:8px;top:172px;width:464px;height:90px"></div>
+  <div class="lbl" style="left:20px;top:182px">SIM 卡 CCID</div>
+  <div style="left:20px;top:212px;color:#eaf2fb;font-size:24px;font-family:Consolas,monospace">89860123456789012345</div>
+</div></div>
+
+<table>
+<tr><th>控件名</th><th>类型</th><th>坐标 (x,y,w,h)</th><th>属性 / 数据来源</th></tr>
+<tr><td><code>tLSig</code></td><td>文本（静态·名字）</td><td>(20, 58, 100, 22)</td><td><code>txt="信号强度"</code>；<code>pco</code>=<b>36184</b>、<code>bco</code>=<b>4489</b>；一次性设死，MCU 不发</td></tr>
+<tr><td><code>zSig</code></td><td>图片控件（5 张图切 <code>pic</code>）</td><td>(24, 92, 170, 62)</td><td>帧图已生成（<b>每档一张</b>，不是长条图）：<code>docs/qibiji_zxl/img/zSig_0.png</code>~<code>zSig_4.png</code>（170×62，亮格数 0/1/2/3/5 根，v0 全灰=无信号，v4 全亮；底色=卡片色 #14304D）。做法：5 张全部导入图片库 → 控件用「<b>图片</b>」（不是切图！）→ <code>pic</code> 选 zSig_0。MCU 把 <code>gprs_get_rssi()</code> 分 5 档后发 <code>net.zSig.pic=图片ID</code>（&lt;10=帧0 并让 tCsq 显示 <code>--</code>；10~15=帧1；16~19=帧2；20~25=帧3；≥26=帧4）。<b>注意：T 系列切图控件是从全屏图抠块用的，没有帧数概念，图片库也没有「帧数」设置——多帧只能靠切 pic 图片 ID</b>。图片 ID 建议这 5 张放工程最后连续导入，之后不要再在前面插删图片，否则 ID 变化 MCU 映射要跟着改</td></tr>
+<tr><td><code>tCsq</code></td><td>文本</td><td>(150, 60, 60, 20)</td><td><code>net.tCsq.txt="CSQ 24"</code>（可选，调试用）；字色 <code>pco</code>=<b>31959</b>（#7D9AB8）</td></tr>
+<tr><td><code>tLNet</code></td><td>文本（静态·名字）</td><td>(228, 58, 100, 22)</td><td><code>txt="平台连接"</code>；同 tLSig 配色</td></tr>
+<tr><td><code>zNet</code></td><td>双态按钮，<code>sta</code>=<b>图片</b>（小圆点灯；工具箱无「状态灯」控件，就是双态按钮）</td><td>(230, 92, 22, 22)</td><td>帧图 22×22 已生成在 <code>docs/qibiji_zxl/img/</code>：<code>pic</code>=netLamp_0.png（红点，val=0 离线）、<code>picc</code>=netLamp_1.png（绿点，val=1 在线），底色已做成卡片色 #14304D 无需透明。MCU 发 <code>net.zNet.val=0/1</code>，对应 <code>gprs_is_ready()</code></td></tr>
+<tr><td><code>tNet</code></td><td>文本</td><td>(264, 86, 180, 44)</td><td><code>net.tNet.txt="在线"</code>（绿 <b>11886</b>）/<code>"离线"</code>（红 <b>57959</b>）。zxl 只有在线/离线两态；若以后恢复探活三态，中间态用琥珀黄 <b>65024</b>「未确认」</td></tr>
+<tr><td><code>tLCcid</code></td><td>文本（静态·名字）</td><td>(20, 178, 120, 22)</td><td><code>txt="SIM 卡 CCID"</code>；同 tLSig 配色</td></tr>
+<tr><td><code>tCcid</code></td><td>文本</td><td>(20, 212, 440, 36)</td><td><code>net.tCcid.txt="8986…"</code> 完整 20 位；<code>gprs_get_iccid()</code> 为空时显示 <code>"--"</code></td></tr>
+</table>
+
+<h2>6. 页面 4：<code>dev</code> 设备页（对应 Devicepage）</h2>
+<div class="bezel"><div class="screen">
+  <div class="tabbar"></div>
+  <div class="tab" style="left:0">控制</div><div class="tab" style="left:96px">配置</div><div class="tab" style="left:192px">网络</div><div class="tab" style="left:288px">设备</div><div class="tab active" style="left:384px">限位</div>
+  <div class="tab active" style="left:288px;color:#ffffff;border-bottom:3px solid #ffc000;background:#14304d">设备</div><div class="tab" style="left:384px">限位</div>
+
+  <div class="card" style="left:8px;top:56px;width:464px;height:60px"></div>
+  <div class="lbl" style="left:24px;top:76px;font-size:18px">设备编号</div>
+  <div style="left:150px;top:72px;color:#eaf2fb;font-size:24px">dev001</div>
+
+  <div class="card" style="left:8px;top:126px;width:464px;height:60px"></div>
+  <div class="lbl" style="left:24px;top:146px;font-size:18px">固件版本</div>
+  <div style="left:150px;top:142px;color:#eaf2fb;font-size:24px">V1.0.0</div>
+
+  <div class="card" style="left:8px;top:196px;width:464px;height:60px"></div>
+  <div class="lbl" style="left:24px;top:216px;font-size:18px">远程升级</div>
+  <div style="left:150px;top:212px;color:#52708e;font-size:24px">未启用</div>
+</div></div>
+
+<table>
+<tr><th>控件名</th><th>类型</th><th>坐标 (x,y,w,h)</th><th>属性 / 数据来源</th></tr>
+<tr><td><code>tNum</code></td><td>文本</td><td>(150, 72, 300, 32)</td><td><code>dev.tNum.txt="dev001"</code>，来源 <code>GPRS_DEVICE_KEY</code></td></tr>
+<tr><td><code>tVer</code></td><td>文本</td><td>(150, 142, 300, 32)</td><td><code>dev.tVer.txt="V1.0.0"</code>，来源 <code>APP_FW_VERSION</code></td></tr>
+<tr><td><code>tOta</code></td><td>文本</td><td>(150, 212, 300, 32)</td><td><code>dev.tOta.txt="未启用"</code>；以后接 OTA_Enable 时：允许=绿 / 禁止=灰。进页面时刷新一次即可（修复 12864 上「云端改了不刷新」的老问题）</td></tr>
+</table>
+
+<h2>7. 页面 5：<code>limit</code> 限位页（对应 OperatePage）</h2>
+<p>12864 的「局部反白」升级为两块大指示灯：到位 = 红底白字亮块，未到位 = 暗灰块。距离几米外也能看清。</p>
+
+<div class="bezel"><div class="screen">
+  <div class="tabbar"></div>
+  <div class="tab" style="left:0">控制</div><div class="tab" style="left:96px">配置</div><div class="tab" style="left:192px">网络</div><div class="tab" style="left:288px">设备</div><div class="tab active" style="left:384px">限位</div>
+
+  <div class="limblock on" style="left:24px;top:78px">上限位 到位</div>
+  <div class="limblock" style="left:252px;top:78px">下限位</div>
+  <div style="left:0;top:214px;width:480px;text-align:center;color:#52708e;font-size:15px">闸门当前：开到位（FLAG_OPENALL）</div>
+</div></div>
+
+<table>
+<tr><th>控件名</th><th>类型</th><th>坐标 (x,y,w,h)</th><th>属性 / 数据来源</th></tr>
+<tr><td><code>zOpen</code></td><td>双态按钮，<code>sta</code>=<b>图片</b>（两帧整图，<b>不要选「切图」模式</b>——切图会把图片按切分参数裁一块显示，导致显示不全）</td><td>(24, 78, 204, 118)</td><td>帧图 204×118 已生成在 <code>docs/qibiji_zxl/img/</code>：<code>pic</code>=zOpen_0.png（暗灰「上限位」，val=0）、<code>picc</code>=zOpen_1.png（红底白字「上限位 到位」，val=1）。MCU 发 <code>limit.zOpen.val=0/1</code>，来源 <code>GATEIO_IsOpenLimit()</code></td></tr>
+<tr><td><code>zClose</code></td><td>同上（sta=图片，pic=zClose_0.png，picc=zClose_1.png）</td><td>(252, 78, 204, 118)</td><td><code>limit.zClose.val=0/1</code>，来源 <code>GATEIO_IsCloseLimit()</code></td></tr>
+<tr><td><code>tLim</code></td><td>文本（可选）</td><td>(0, 214, 480, 24) 居中</td><td>文字说明三态：开到位 / 关到位 / 行程中，判据沿用 zxl 的 <code>positionState</code> 逻辑（记得只在这一处算，别像 12864 那样写两遍）</td></tr>
+</table>
+
+<h2>8. 串口协议设计（USART，115200，帧尾 FF FF FF）</h2>
+
+<h3>8.1 MCU → 屏（文本指令，TJC 标准格式）</h3>
+<table>
+<tr><th>用途</th><th>指令示例</th><th>发送时机</th></tr>
+<tr><td>切页</td><td><code>page set␛␛␛</code></td><td>MCU 侧物理按键翻页时（␛ = 0xFF）</td></tr>
+<tr><td>电流 / 电压</td><td><code>main.nCur.val=16␛␛␛</code>、<code>main.nVol.val=126␛␛␛</code></td><td>值变化时（0.1A / 0.1V 刻度）</td></tr>
+<tr><td>开度 / 进度条</td><td><code>main.nKaidu.val=100␛␛␛</code>、<code>main.jKaidu.val=100␛␛␛</code></td><td>值变化时</td></tr>
+<tr><td>运行状态</td><td><code>main.tState.txt="下降"␛␛␛</code> + <code>main.tState.pco=65024␛␛␛</code></td><td>状态迁移时</td></tr>
+<tr><td>配置回显</td><td><code>set.xMax.txt="2000"␛␛␛</code>、<code>set.xStall.txt="30.0"␛␛␛</code>、<code>set.tCal.txt="校准中"␛␛␛</code></td><td>参数落盘后、校准状态迁移时；进 set 页时全量发一遍</td></tr>
+<tr><td>网络</td><td><code>net.zSig.pic=&lt;帧图ID&gt;</code>（5 张 170×62 帧图，按 rssi 档位切 ID）、<code>net.zNet.val=1␛␛␛</code>、<code>net.tNet.txt="在线␛␛␛"</code>、<code>net.tCcid.txt="8986…␛␛␛"</code></td><td>变化时 + 进 net 页全量刷</td></tr>
+<tr><td>设备</td><td><code>dev.tNum.txt="dev001␛␛␛"</code> 等</td><td>进 dev 页时刷一次</td></tr>
+<tr><td>限位</td><td><code>limit.zOpen.val=1␛␛␛</code>、<code>limit.zClose.val=0␛␛␛</code></td><td>开关量变化时（<b>不限当前页</b>，切进 limit 页时再全量补发）</td></tr>
+</table>
+<p class="note">发送策略沿用 zxl 的「行缓存 + 变化才发」思想：TJC 控件自带显示缓存，MCU 只需在每个值变化时发一条，进页面时全量同步一遍即可。<b>不需要</b> 500ms 兜底重绘、displayCache 整页比对、光标闪烁这些机制了。</p>
+
+<h3>8.2 屏 → MCU（ASCII 行，CR LF 结尾）</h3>
+<table>
+<tr><th>事件</th><th>屏幕发出</th><th>屏幕侧代码位置</th><th>MCU 动作</th></tr>
+<tr><td>页面加载上报</td><td><code>PG0</code> ~ <code>PG4</code></td><td>每页「加载事件」：<code>prints "PG0"</code> + <code>printh 0D 0A</code></td><td>更新 MCU 侧当前页（等价 <code>s_page</code>），维持电机键闸门语义</td></tr>
+<tr><td>上限位确认</td><td><code>W0=2000</code></td><td>键盘确定事件：<code>prints "W0="</code> + <code>prints set.xMax.val,0</code>…</td><td>钳位 → 写 RAM + EEPROM → 回发 <code>set.xMax.txt</code> 回显</td></tr>
+<tr><td>堵转确认</td><td><code>W1=300</code>（0.1A）</td><td>同上，<code>set.xStall</code></td><td>×100 → mA → 阈值落盘 → 回显</td></tr>
+<tr><td>校准启停</td><td><code>W2=1</code> / <code>W2=0</code></td><td><code>bCal</code> 按钮按下/释放事件</td><td>触发/取消自动校准；状态迁移后回发 <code>set.tCal.txt</code></td></tr>
+</table>
+<p class="warn"><b>防回环约定</b>：MCU 物理按键切页后发 <code>page x</code>，屏幕切完会发 <code>PGx</code> 上报——MCU 收到 <code>PGx</code> 时<b>只更新状态、不再回发 <code>page</code> 命令</b>。触屏发起的切换同理。这样两个通道随便用，不会互相触发死循环。</p>
+<p class="note"><b>控件作用域（vscope）口径</b>：默认<b>局部</b>即可——配合「收到 PGn 才推该页数据」，MCU 推送时目标页必是当前页，局部控件直接写得到。需要改设<b>全局</b>的只有三类：① <code>vaCal</code>（MCU 校准收尾可能在任意页面发 <code>set.vaCal.val=0</code>，局部会报 1A）；② MCU 想在页面不在前台时就后台写值的控件（如收到 CCID 立即写 <code>tCcid</code>，不等切页）；③ 需要切页后保留值的控件（局部控件切页会重载回默认值——xMax/xStall 有 MCU 进页回发机制，可不用全局）。设置位置：控件属性面板 <code>vscope</code>，0=局部 1=全局。</p>
+
+<h2>9. 12864 → TJC 迁移对照总表</h2>
+<table>
+<tr><th>12864 元素</th><th>zxl 代码</th><th>TJC 方案</th></tr>
+<tr><td>顶部横幅点阵字（控制/配置/网络/OTA/限位 字模）</td><td><code>s_banner_*</code> 24 字节数组</td><td>页签按钮文字，直接用字库，不再手做字模</td></tr>
+<tr><td>5 段页码进度条（GDRAM Y=14）</td><td><code>s_ProgressDraw()</code></td><td>页签高亮（黄底条），天然表达「当前第几页」</td></tr>
+<tr><td>分隔线、边框</td><td><code>s_line_full</code>、画框</td><td>卡片圆角边框（CSS 意义上的控件底框）</td></tr>
+<tr><td>"电机：1.6A 12.6V" 行缓冲</td><td><code>s_home_l2</code></td><td><code>nCur</code>/<code>nVol</code> 两个大数字</td></tr>
+<tr><td>"开度：100% 全开"</td><td><code>s_home_l3</code>（kaiduVal 拼接）</td><td><code>nKaidu</code>+<code>jKaidu</code>+<code>tState</code> 三个控件</td></tr>
+<tr><td>"流量：0.0 m3/s"（静态预留）</td><td><code>s_home_l4</code></td><td><code>tFlow</code> 灰色预留位</td></tr>
+<tr><td>配置页 '- &gt;' 光标 / '*' 编辑标记 / UP-DOWN 步进 / 1Hz 闪烁</td><td><code>s_SetPageBrowseKey/EditKey</code>、闪烁 flag</td><td><b>全部删除</b>：触屏点选 + 弹键盘 + 确定发 <code>W0/W1</code></td></tr>
+<tr><td>校准行三态文字</td><td><code>s_txt_cal_none/run/ok</code></td><td><code>tCal</code> 徽标 + <code>bCal</code> 触发按钮</td></tr>
+<tr><td>信号 "--"/两位数字</td><td><code>s_FormatG4gRow</code> case 0</td><td><code>zSig</code> 5 格信号条 + <code>tCsq</code></td></tr>
+<tr><td>CCID 后 10 位省略</td><td><code>s_CcidTail10()</code></td><td><code>tCcid</code> 完整显示，函数可弃</td></tr>
+<tr><td>在线/离线两态</td><td><code>gprs_is_ready()</code></td><td><code>zNet</code> 红绿灯 + <code>tNet</code></td></tr>
+<tr><td>限位局部反白（GDRAM 铺 0xFF）</td><td><code>s_OpPageHighlight()</code> + FillBlock</td><td><code>zOpen</code>/<code>zClose</code> 双态图，MCU 只发 0/1；翻页清理 GDRAM 的细节彻底消失</td></tr>
+<tr><td>500ms 兜底刷新 / displayCache 整页比对</td><td><code>LCD_PAGES_Refresh()</code></td><td>改为「变化才发串口 + 进页全量同步」，主循环负担更小</td></tr>
+</table>
+
+<h2>10. 颜色参数总表（TJC 565 色十进制值）</h2>
+<p>换算公式：<code>(R÷8)×2048 + (G÷4)×32 + B÷8</code>。控件里成对的 <code>pco/pco2</code>、<code>bco/bco2</code>：进度条是渐变起止色、按钮是按下态颜色——<b>两个填同值即纯色</b>（见 §2 黄条与各页控件表）。</p>
+<table>
+<tr><th>用途</th><th>设计稿颜色</th><th>RGB</th><th>TJC 值</th><th>填在哪个属性</th></tr>
+<tr><td>页面背景</td><td>#0B1E33</td><td>11,30,51</td><td><b>2278</b></td><td>页面属性 <code>bco</code></td></tr>
+<tr><td>页签栏背景</td><td>#081527</td><td>8,21,39</td><td><b>2212</b></td><td>页签按钮 <code>bTab0~4</code> 及黄底条 <code>jTabN</code> 的 <code>bco</code>/<code>bco2</code>（按钮与栏同色融为一体）</td></tr>
+<tr><td>卡片底色</td><td>#14304D</td><td>20,48,77</td><td><b>4489</b></td><td>卡片 <code>bco</code>；页签按钮 <code>bco2</code>（按压反馈色）</td></tr>
+<tr><td>限位块到位底色</td><td>#7A1F1F</td><td>122,31,31</td><td><b>30951</b></td><td><code>zOpen/zClose</code> 选中帧底色</td></tr>
+<tr><td>信号格未点亮</td><td>#2A3C52</td><td>42,60,82</td><td><b>10730</b></td><td>切分图帧 0（灰格）</td></tr>
+<tr><td>黄底条填充</td><td>#FFC000</td><td>255,192,0</td><td><b>65024</b></td><td>进度条 <code>pco</code>（纯黄 #FFFF00 则填 65504）</td></tr>
+<tr><td>白色文字 / 大数字 / 当前页签</td><td>#FFFFFF / #EAF2FB</td><td>—</td><td><b>65535</b></td><td><code>pco</code></td></tr>
+<tr><td>标签小字（灰）</td><td>#8FA8C0</td><td>143,168,192</td><td><b>36184</b></td><td><code>pco</code></td></tr>
+<tr><td>未选中页签文字</td><td>#7D9AB8</td><td>125,154,184</td><td><b>31959</b></td><td><code>pco</code></td></tr>
+<tr><td>流量预留 / 弱化文字</td><td>#52708E</td><td>82,112,142</td><td><b>21393</b></td><td><code>pco</code></td></tr>
+<tr><td>卡片描边</td><td>#27547D</td><td>39,84,125</td><td><b>8879</b></td><td>控件边框色属性（若启用边框）</td></tr>
+<tr><td>强调绿（上升/在线/已校准/开度）</td><td>#2ECC71</td><td>46,204,113</td><td><b>11886</b></td><td><code>pco</code>（纯绿 #00FF00=2016，屏上更显眼）</td></tr>
+<tr><td>强调青（电压）</td><td>#35D0FF</td><td>53,208,255</td><td><b>13983</b></td><td><code>pco</code></td></tr>
+<tr><td>强调红（离线/到位）</td><td>#E74C3C</td><td>231,76,60</td><td><b>57959</b></td><td><code>pco</code>（纯红 #FF0000=63488）</td></tr>
+<tr><td>状态灰（停止）</td><td>—</td><td>—</td><td><b>33840</b></td><td><code>pco</code></td></tr>
+<tr><td>深蓝（全关）</td><td>—</td><td>—</td><td><b>33</b></td><td><code>pco</code></td></tr>
+</table>
+
+<h2>11. USART HMI 落地步骤</h2>
+<p>1. 新建工程，设备型号选 <b>TJC4827T143</b>，工程波特率 115200。<br>
+2. 建 5 个页面，页面名严格用 <code>main / set / net / dev / limit</code>（协议指令里带了页面名）。<br>
+3. 每页摆页签栏 5 个按钮（96×44），当前页做选中态；按下事件写 <code>page xxx</code>。<br>
+4. 按各页控件表摆放控件并<b>严格按表命名</b>——MCU 发的指令里写死了控件名。<br>
+5. 信号条：做 5 张 0~4 格的图片（尺寸一致），用「图片切分」控件加载，帧号即 <code>val</code>。<br>
+6. set 页数字输入：文本控件「输入方式」选键盘（或放浮动键盘对象），确定事件里拼 <code>W0/W1</code> 报文。<br>
+7. 每页「加载事件」加两行：<code>prints "PGn"</code> 和 <code>printh 0D 0A</code>（n=0~4）。<br>
+8. 调试时先在编辑器「模拟器」里用指令窗口手发 <code>main.nCur.val=16</code> 验证控件名和协议，再联机下载（下载时固件版本警告点确定忽略，白屏 5~10 秒是固件自动升级，属正常）。</p>
+
+</body>
+</html>

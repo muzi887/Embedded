@@ -83,7 +83,7 @@ static uint32_t s_offline_since = 0u;     /* 确认掉线的时刻，算「已�
 void GPRS_AT_OnBanner(void)
 {
     g_atflag_online = 1u;
-    GPRS_Printf("[GPRS] module banner seen -> atflag_online=1\r\n");
+    DEBUG_UART_Printf("[GPRS] module banner seen -> atflag_online=1\r\n");
 }
 
 /**
@@ -146,7 +146,7 @@ static void s_on_iccid(char *data, uint16_t len)
         g_at_flag_iccid = 1u;
         s_iccid_capture(data);
     }
-    GPRS_Printf("[GPRS] ICCID: %.*s\r\n", (int)len, data); 
+    DEBUG_UART_Printf("[GPRS] ICCID: %.*s\r\n", (int)len, data); 
 }
 /** @brief AT callback: set g_at_flag_mqttcid on "+MQTTCID"; device-id parse goes here later. */
 static void s_on_mqttcid(char *data, uint16_t len)
@@ -155,7 +155,7 @@ static void s_on_mqttcid(char *data, uint16_t len)
     if (strstr(data, "+MQTTCID") != NULL)
         g_at_flag_mqttcid = 1u;
     /* device id parsing from +MQTTCID can be added here when EEPROM is available */
-    GPRS_Printf("[GPRS] MQTTCID: %.*s\r\n", (int)len, data); 
+    DEBUG_UART_Printf("[GPRS] MQTTCID: %.*s\r\n", (int)len, data); 
 }
 
 /* 解析 +CSQ 回包。*rssi_out 回填原始数值（含 99），返回值语义不变：
@@ -196,7 +196,7 @@ static void s_on_csq(char *data, uint16_t len)
         if (v >= 1u && v <= 31u)
             s_rssi = (int8_t)v;                /* 99 不覆盖上次有效值 */
     }
-    GPRS_Printf("[GPRS] CSQ: %.*s\r\n", (int)len, data);
+    DEBUG_UART_Printf("[GPRS] CSQ: %.*s\r\n", (int)len, data);
 }
 
 /**
@@ -216,7 +216,7 @@ static void s_offline_probe(void)
         return;
 
     s_probe_tick = g_sys_ms;
-    GPRS_Printf("[GPRS] probe %u: pc4=%u pc5=%u banner=%u\r\n",
+    DEBUG_UART_Printf("[GPRS] probe %u: pc4=%u pc5=%u banner=%u\r\n",
                 (unsigned)s_probe_idx,
                 (unsigned)GPIO_ReadInputDataBit(GPIOC, GPIO_Pin_4),
                 (unsigned)GPIO_ReadInputDataBit(GPIOC, GPIO_Pin_5),
@@ -275,7 +275,7 @@ void GPRS_AT_StateMachine(void)
         s_retry_cnt = 0u;
         UartTx_Queue_Init();   /* drop in-flight AT/JSON items */
         GPRS_ClockSync_Reset();  /* drop in-flight timeSync */
-        GPRS_Printf("[GPRS] Link down confirmed -> State1\r\n");
+        DEBUG_UART_Printf("[GPRS] Link down confirmed -> State1\r\n");
     }
 
     switch (s_state)
@@ -284,7 +284,7 @@ void GPRS_AT_StateMachine(void)
         if (s_offline_entry)
         {
             s_offline_entry = 0u;
-            GPRS_Printf("[GPRS] State1: waiting (link=%u atflag=%u down=%u)\r\n",
+            DEBUG_UART_Printf("[GPRS] State1: waiting (link=%u atflag=%u down=%u)\r\n",
                         (unsigned)s_link_state, (unsigned)g_atflag_online,
                         (unsigned)s_link_down_occurred);
         }
@@ -296,7 +296,7 @@ void GPRS_AT_StateMachine(void)
         {
             s_link_down_occurred = 0u;
             s_state = ST_AT_PUSH;
-            GPRS_Printf("[GPRS] State1->2: link up, start AT init\r\n");
+            DEBUG_UART_Printf("[GPRS] State1->2: link up, start AT init\r\n");
             /* 清掉 probe 残留的 AT，避免 MQTT CONNECT 被干扰 */
             UartTx_Queue_Init();
             break;
@@ -319,7 +319,7 @@ void GPRS_AT_StateMachine(void)
             s_diag_run_once = 0u;
             s_diag_idx = 0u;
             s_diag_start_ms = 0u;
-            GPRS_Printf("[GPRS] State1: offline long, hard reset 4G\r\n");
+            DEBUG_UART_Printf("[GPRS] State1: offline long, hard reset 4G\r\n");
         }
         break;
 
@@ -334,7 +334,7 @@ void GPRS_AT_StateMachine(void)
         UartTx_Push_AT(GPRS_AT_CSQ, GPRS_AT_CSQ_LEN, "+CSQ",
                        s_on_csq, UART_TX_AT_TIMEOUT_MS, UART_TX_AT_MAX_RETRY);
         s_state = ST_AT_WAIT;
-        GPRS_Printf("[GPRS] State2->3: 3 AT queued\r\n");
+        DEBUG_UART_Printf("[GPRS] State2->3: 3 AT queued\r\n");
         break;
 
     case ST_AT_WAIT:
@@ -344,7 +344,7 @@ void GPRS_AT_StateMachine(void)
             {
                 s_state = ST_NORMAL;
                 s_retry_cnt = 0u;
-                GPRS_Printf("[GPRS] State3->4: AT init done, NORMAL\r\n");
+                DEBUG_UART_Printf("[GPRS] State3->4: AT init done, NORMAL\r\n");
                 GPRS_ClockSync_OnNormal();   /* issue first timeSync request */
                 // GPRS_SendLivenessPing(); 
             }
@@ -355,13 +355,13 @@ void GPRS_AT_StateMachine(void)
                 {
                     s_backoff_tick = g_sys_ms;
                     s_state = ST_AT_BACKOFF;
-                    GPRS_Printf("[GPRS] State3->6: max retry, wait 30min\r\n");
+                    DEBUG_UART_Printf("[GPRS] State3->6: max retry, wait 30min\r\n");
                 }
                 else
                 {
                     s_fail_tick = g_sys_ms;
                     s_state = ST_AT_DELAY;
-                    GPRS_Printf("[GPRS] State3->5: fail #%u, retry in 10s\r\n",
+                    DEBUG_UART_Printf("[GPRS] State3->5: fail #%u, retry in 10s\r\n",
                                 (unsigned)s_retry_cnt);
                 }
             }
@@ -403,7 +403,7 @@ void GPRS_AT_StateMachine(void)
                 && UartTx_IsEmpty())         /* 等前面的 AT 发完，又抢在 timeSync 的 2000ms warmup 之前 */
             {
                 const diag_cmd_t *d = &s_diag_cmds[s_diag_idx];
-                GPRS_Printf("[DIAG] %u/%u push: %s",
+                DEBUG_UART_Printf("[DIAG] %u/%u push: %s",
                             (unsigned)(s_diag_idx + 1u),
                             (unsigned)s_diag_cmd_cnt,
                             d->cmd);
@@ -413,7 +413,7 @@ void GPRS_AT_StateMachine(void)
                 if (s_diag_idx >= s_diag_cmd_cnt)
                 {
                     s_diag_run_once = 1u;
-                    GPRS_Printf("[DIAG] all %u queries pushed\r\n",
+                    DEBUG_UART_Printf("[DIAG] all %u queries pushed\r\n",
                                 (unsigned)s_diag_cmd_cnt);
                 }
             }
@@ -449,25 +449,25 @@ void GPRS_AT_RxPump(void)
         UartRx_Append(buf, len);
         __set_PRIMASK(primask);
 
-        /* GPRS_Printf's internal buffer is 256 bytes: a long AT reply such as
+        /* DEBUG_UART_Printf's internal buffer is 256 bytes: a long AT reply such as
            +MQTTPUBTP (428 B) would be cut off. Print in 200-byte chunks. */
         if (len > 200u)
         {
             uint16_t off = 0u;
-            GPRS_Printf("[GPRS] RX[%u] +++\r\n", (unsigned)len);
+            DEBUG_UART_Printf("[GPRS] RX[%u] +++\r\n", (unsigned)len);
             while (off < len)
             {
                 uint16_t n = (uint16_t)(len - off);
                 if (n > 200u)
                     n = 200u;
-                GPRS_Printf("%.*s", (int)n, buf + off);
+                DEBUG_UART_Printf("%.*s", (int)n, buf + off);
                 off = (uint16_t)(off + n);
             }
-            GPRS_Printf("\r\n--- end ---\r\n");
+            DEBUG_UART_Printf("\r\n--- end ---\r\n");
         }
         else
         {
-            GPRS_Printf("[GPRS] RX[%u] %.*s\r\n", (unsigned)len, (int)len, buf);
+            DEBUG_UART_Printf("[GPRS] RX[%u] %.*s\r\n", (unsigned)len, (int)len, buf);
         }
     }
     UartRx_Extract();

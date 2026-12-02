@@ -39,7 +39,7 @@ void NetLiveness_OnAck(void)
     s_miss = 0u;
     s_last_ack_ms = g_sys_ms;
     s_ever_acked = 1u;
-    GPRS_Printf("[LIVE] heartbeat ack ok (miss=%u)\r\n", (unsigned)s_miss);
+    DEBUG_UART_Printf("[LIVE] heartbeat ack ok (miss=%u)\r\n", (unsigned)s_miss);
 }
 
 void NetLiveness_OnTimeSyncOk(void)
@@ -51,7 +51,7 @@ void NetLiveness_OnTimeSyncOk(void)
     s_ts_fail = 0u;
     s_ts_fast = 1u;
     s_ts_throttle_logged = 0u;
-    GPRS_Printf("[LIVE] timeSync ok -> first heartbeat released\r\n");
+    DEBUG_UART_Printf("[LIVE] timeSync ok -> first heartbeat released\r\n");
 }
 
 uint8_t NetLiveness_IsWaitingTimeSync(void) { return s_wait_timesync; }
@@ -86,7 +86,7 @@ static void s_send(void)
     if (!UartTx_Push_JSON(NET_LIVENESS_FRAME, NET_LIVENESS_FRAME_LEN, "", NULL,
                           NET_LIVENESS_TX_TIMEOUT_MS, 0u))
     {
-        GPRS_Printf("[LIVE] tx queue full, heartbeat skipped\r\n");
+        DEBUG_UART_Printf("[LIVE] tx queue full, heartbeat skipped\r\n");
         return;
     }
     s_pending = 1u;
@@ -103,13 +103,13 @@ void GPRS_SendLivenessPing(void)
     if (!UartTx_Push_JSON(NET_LIVENESS_FRAME, NET_LIVENESS_FRAME_LEN, "", NULL,
                           NET_LIVENESS_TX_TIMEOUT_MS, 0u))
     {
-        GPRS_Printf("[LIVE] forced ping dropped: queue full\r\n");
+        DEBUG_UART_Printf("[LIVE] forced ping dropped: queue full\r\n");
         return;
     }
     s_pending     = 1u;
     s_ever_sent   = 1u;
     s_last_send_ms = g_sys_ms;
-    GPRS_Printf("[LIVE] forced ping sent: 2,{}\r\n");
+    DEBUG_UART_Printf("[LIVE] forced ping sent: 2,{}\r\n");
 }
 
 static void s_tick(void)
@@ -122,12 +122,12 @@ static void s_tick(void)
             s_wait_logged = 1u;
             s_wait_start_ms = g_sys_ms;
             s_wait_tick_ms = g_sys_ms;
-            GPRS_Printf("[LIVE] first heartbeat held: waiting sys.timeSync ok\r\n");
+            DEBUG_UART_Printf("[LIVE] first heartbeat held: waiting sys.timeSync ok\r\n");
         }
         else if ((uint32_t)(g_sys_ms - s_wait_tick_ms) >= 60000UL)
         {
             s_wait_tick_ms = g_sys_ms;
-            GPRS_Printf("[LIVE] still waiting timeSync ok (%us)\r\n",
+            DEBUG_UART_Printf("[LIVE] still waiting timeSync ok (%us)\r\n",
                         (unsigned)((g_sys_ms - s_wait_start_ms) / 1000UL));
         }
         /* waiting-phase self-heal: timesync stuck -> hard reset module */
@@ -139,7 +139,7 @@ static void s_tick(void)
                 UartTx_Queue_Init();
                 s_pending = 0u;
                 GPRS_4G_Reset();
-                GPRS_Printf("[LIVE] timeSync stuck -> hard reset 4G\r\n");
+                DEBUG_UART_Printf("[LIVE] timeSync stuck -> hard reset 4G\r\n");
             }
             else
             {
@@ -147,7 +147,7 @@ static void s_tick(void)
                 if (!s_ts_throttle_logged)
                 {
                     s_ts_throttle_logged = 1u;
-                    GPRS_Printf("[LIVE] timeSync stuck but reset throttled\r\n");
+                    DEBUG_UART_Printf("[LIVE] timeSync stuck but reset throttled\r\n");
                 }
             }
         }
@@ -162,7 +162,7 @@ static void s_tick(void)
         s_pending = 0u;
         if (s_miss < 0xFFu)
             s_miss++;
-        GPRS_Printf("[LIVE] heartbeat not acked, miss=%u\r\n", (unsigned)s_miss);
+        DEBUG_UART_Printf("[LIVE] heartbeat not acked, miss=%u\r\n", (unsigned)s_miss);
     }
     s_ever_sent = 1u;
     s_last_send_ms = g_sys_ms;
@@ -179,7 +179,7 @@ static void s_recover(void)
     UartTx_Queue_Init();
     s_pending = 0u;
     GPRS_4G_Reset();
-    GPRS_Printf("[LIVE] recovery: hard reset 4G module\r\n");
+    DEBUG_UART_Printf("[LIVE] recovery: hard reset 4G module\r\n");
 }
 
 void NetLiveness_Process(void)

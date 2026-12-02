@@ -2,18 +2,21 @@
 #define __DCMOTOR_H
 
 /* ---------------------------------------------------------------------------
- * DC motor (gate) control module 
+ * DC motor (gate) control module
  *
  * Scope: relay drive (PD1 main power, PD3 direction), request/executed state
  *        separation with edge-triggered action, current-zero interlock from
- *        the ADC module, stall stop, and a max-run-time safety fallback, limit 
- *        reaction and opening feedback.
+ *        the ADC module, stall stop, max-run-time safety fallback, limit
+ *        latch + reaction, rotary-encoder opening feedback, target-opening
+ *        closed loop (SetTarget), and auto-calibration.
  *
- * Not included : limit switches, rotary encoder / opening feedback, 
- *                auto-calibration, GPRS event reporting, EEPROM. 
- *                Those come when their modules are migrated.
+ * Uses   : GATEIO  - limit switches (queried, not owned by this module)
+ *          ADC     - current value, stall threshold, zero-point interlock
+ *          event_pub - motor start-up / remote-reach event reporting
+ *          dcmotor_param - EEPROM persistence of gate-max / stall threshold
  *
- * Constraints: C90, ASCII-only comments/strings.
+ * Constraints: C90; comments may be UTF-8 Chinese, string literals ASCII
+ *              (screen/protocol text lives in upper layers, not here).
  * --------------------------------------------------------------------------- */
 #include "sys.h"
 

@@ -48,34 +48,34 @@ void GATEIO_Init(void)
 {
 	GPIO_InitTypeDef GPIO_InitStructure;
 
-  RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOD | RCC_APB2Periph_GPIOB | RCC_APB2Periph_AFIO, ENABLE);
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOD | RCC_APB2Periph_GPIOB | RCC_APB2Periph_AFIO, ENABLE);
 
-  /* PB3/PB4 are shared with JTAG (TDO / nTRST). Disable JTAG but KEEP SWD
-    * (PA13/PA14) so flashing and debugging still work. */
-  GPIO_PinRemapConfig(GPIO_Remap_SWJ_JTAGDisable, ENABLE);
+    /* PB3/PB4 are shared with JTAG (TDO / nTRST). Disable JTAG but KEEP SWD
+      * (PA13/PA14) so flashing and debugging still work. */
+    GPIO_PinRemapConfig(GPIO_Remap_SWJ_JTAGDisable, ENABLE);
 
-  GPIO_InitStructure.GPIO_Pin = GATEIO_OPEN_LIMIT_PIN;
+    GPIO_InitStructure.GPIO_Pin = GATEIO_OPEN_LIMIT_PIN;
 	GPIO_InitStructure.GPIO_Mode = GPIO_Mode_IPU;
 	GPIO_InitStructure.GPIO_Speed = GPIO_Speed_50MHz;
 	GPIO_Init(GPIOD, &GPIO_InitStructure);
 
-  /* limit close PB3 + encoder PB4/PB0: pull-up inputs, active low */
+    /* limit close PB3 + encoder PB4/PB0: pull-up inputs, active low */
 	GPIO_InitStructure.GPIO_Pin =  GATEIO_CLOSE_LIMIT_PIN | GATEIO_ENC_A_PIN | GATEIO_ENC_B_PIN;
 	GPIO_Init(GPIOB, &GPIO_InitStructure);
 
-  /* seed debounce state with the real pin levels, so a low level present at
+    /* seed debounce state with the real pin levels, so a low level present at
     * power-up is not reported as a fresh edge / fresh limit event */
-  s_open_stable  = (GATEIO_OPEN_LIMIT_LEVEL()  != 0u) ? 1u : 0u; // 读真实电平，把它归一化成 0/1
-  s_open_cand    = s_open_stable;
-  s_open_cnt     = 0u;
-  s_close_stable = (GATEIO_CLOSE_LIMIT_LEVEL() != 0u) ? 1u : 0u;
-  s_close_cand   = s_close_stable;
-  s_close_cnt    = 0u;
+    s_open_stable  = (GATEIO_OPEN_LIMIT_LEVEL()  != 0u) ? 1u : 0u; // 读真实电平，把它归一化成 0/1
+    s_open_cand    = s_open_stable;
+    s_open_cnt     = 0u;
+    s_close_stable = (GATEIO_CLOSE_LIMIT_LEVEL() != 0u) ? 1u : 0u;
+    s_close_cand   = s_close_stable;
+    s_close_cnt    = 0u;
 
-  s_enc_a_prev  = (GATEIO_ENC_A_LEVEL() != 0u) ? 1u : 0u; // prev 设成上电真实电平
-  s_enc_b_prev  = (GATEIO_ENC_B_LEVEL() != 0u) ? 1u : 0u;
-  s_pulse_count = 0u;
-  s_pulse_delta = 0u;
+    s_enc_a_prev  = (GATEIO_ENC_A_LEVEL() != 0u) ? 1u : 0u; // prev 设成上电真实电平
+    s_enc_b_prev  = (GATEIO_ENC_B_LEVEL() != 0u) ? 1u : 0u;
+    s_pulse_count = 0u;
+    s_pulse_delta = 0u;
 }
 
 /*	判 PD7/PB3 电平，限位消抖 */

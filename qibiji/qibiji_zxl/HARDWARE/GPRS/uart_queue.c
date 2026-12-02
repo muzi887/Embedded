@@ -525,13 +525,13 @@ void UartTx_Queue_Process(u32 sys_tick_ms)
 	{
 		txQueue.at_retry_cnt = 0;
 		GPRS_PORT_Send(item->u.at.cmd, item->u.at.cmd_len);
-		GPRS_Printf("send at-->%s\n", item->u.at.cmd);
+		DEBUG_UART_Printf("send at-->%s\n", item->u.at.cmd);
 	}
 	else
 	{
 		txQueue.json_retry_cnt = 0;
 		GPRS_PORT_Send(item->u.json.data, item->u.json.json_len);
-		GPRS_Printf("send json-->%s\n", item->u.json.data);  
+		DEBUG_UART_Printf("send json-->%s\n", item->u.json.data);  
 	}
 }
 
@@ -646,7 +646,7 @@ void UartRx_PumpFromDma(u8 verbose)
 
 		/* print outside the critical section: data is in the ring buffer; worst case the log line is garbled */
 		if (verbose)
-			GPRS_Printf("[GPRS] RX[%u]: %.*s\n", (unsigned)len, (int)len, buf);
+			DEBUG_UART_Printf("[GPRS] RX[%u]: %.*s\n", (unsigned)len, (int)len, buf);
 	}
 
 	if (got)

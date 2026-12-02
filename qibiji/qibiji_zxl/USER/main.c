@@ -20,6 +20,7 @@
 #include "wdg.h"
 #include "led.h"
 #include "gprs_config_param.h"
+#include "tjc_pages.h"
 
 /* 调试观察用：最后一次被分发出去的键码，调试器里可直接查看 */
 volatile key_code_t g_last_key = KEY_NONE;
@@ -50,11 +51,13 @@ static void APP_DispatchKey(key_code_t key)
     DEBUG_UART_SendString(name);
     DEBUG_UART_SendString("\r\n");
 
-    LCD_PAGES_Process(key);     /* 页面状态机消费按键事件 */
-    LCD_BACKLIGHT_Kick();       /* 任意按键点亮背光 + 重置 30s 计时 */
+    // LCD_PAGES_Process(key);     /* 页面状态机消费按键事件 */
+		TJC_PAGES_Process(key);     /* 页面状态机消费按键事件 */
+    // LCD_BACKLIGHT_Kick();       /* 任意按键点亮背光 + 重置 30s 计时 */
 
     /* only on the home page, same gating as the original PageSta==0 */
-    if (LCD_PAGES_IsHome())
+    // if (LCD_PAGES_IsHome())
+		if (TJC_PAGES_IsHome())
     {
 			if (key == KEY_UP)
 				DCMOTOR_Request(MOTOR_UP);
@@ -74,16 +77,16 @@ int main(void)
 	WDG_Init();																						/* 3.18s@40kHz，最坏 2.12s */
 	WDG_Feed();
 
-	DEBUG_UART_SendString(g_wdg_reset_cause != 0u
-	                      ? "[WDG] reset by IWDG\r\n"
+	DEBUG_UART_SendString(g_wdg_reset_cause != 0u ? "[WDG] reset by IWDG\r\n"
 	                      : "[WDG] no IWDG reset\r\n");
 
 	KEY_Init();
 	LED_Init();
 	delay_init();
-	LCD12864_Init();
-	LCD_BACKLIGHT_Init();   															/* 点亮背光、启动 30s 计时 */
-	LCD_PAGES_Init(); 
+	// LCD12864_Init();
+	TJC_Init();																					  /* USART3 115200 8N1，PB10=TX, PB11=RX */
+	// LCD_BACKLIGHT_Init();   															/* 点亮背光、启动 30s 计时 */
+	// LCD_PAGES_Init(); 
 	ADC1_Init();
 	GATEIO_Init();                     										/* hardware layer: GPIO + JTAG + seeds */
 	DCMOTOR_Init();                    										/* decision layer: relays off, state reset */
@@ -114,7 +117,8 @@ int main(void)
 		if (Tick_10ms_Take())
 		{
 			KEY_Tick();		
-    	LCD_BACKLIGHT_Tick(); 
+    	// LCD_BACKLIGHT_Tick(); 
+			TJC_Tick();							/* RX 字节进环形缓冲 + 行解析 + 解析行推送到 TJC_PAGES */
 			ADC_Tick();
 			GATEIO_Tick();          /* sample first: limits + encoder edges */
 			DCMOTOR_Tick();         /* then consume: states/delta + run time */
@@ -126,14 +130,15 @@ int main(void)
 		if (key != KEY_NONE)
 			APP_DispatchKey(key);
 
-		/* calibration trigger: set-page "auto" flag acts like a one-shot */
-    if (LCD_PAGES_GetParam(LCD_PARAM_AUTO_FLAG) != 0u)
-    {
-        LCD_PAGES_SetParam(LCD_PARAM_AUTO_FLAG, 0u);   /* consume flag */
-        DCMOTOR_StartCalibration();   /* ignores call if not STOP / ADC not ready */
-    }
+		// /* calibration trigger: set-page "auto" flag acts like a one-shot */
+    // if (LCD_PAGES_GetParam(LCD_PARAM_AUTO_FLAG) != 0u)
+    // {
+    //     LCD_PAGES_SetParam(LCD_PARAM_AUTO_FLAG, 0u);   /* consume flag */
+    //     DCMOTOR_StartCalibration();   /* ignores call if not STOP / ADC not ready */
+    // }
 
-		LCD_PAGES_Refresh();  			/* 校准状态行 */
+		// LCD_PAGES_Refresh();  			/* 校准状态行 */
+		TJC_PAGES_Refresh();  			/* 校准状态行 */
 		DCMOTOR_Process();          /* 联锁+堵转+限位拦截+边沿执行 */
 
 		/* ---- GPRS 调度：每轮调用，无节拍门控 ---- */

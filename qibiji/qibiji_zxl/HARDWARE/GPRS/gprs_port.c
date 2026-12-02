@@ -13,7 +13,7 @@ static volatile uint8_t  s_stage_write = 0u;
 volatile uint8_t g_gprs_banner_seen = 0u;
 
 /* C90-safe printf wrapper: format into a stack buffer, then send via DEBUG_UART */
-void GPRS_Printf(const char *fmt, ...)
+void DEBUG_UART_Printf(const char *fmt, ...)
 {
     char buf[256];
     va_list ap;                                 /* 可变参数游标 variable argument pointer */

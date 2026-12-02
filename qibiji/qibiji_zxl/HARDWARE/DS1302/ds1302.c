@@ -49,13 +49,13 @@ void ds1302_setch(void)
 {
 	uint8_t data = 0;
 	data = read_1302(0x81);
-	GPRS_Printf("datas = %d\n", data);
+	DEBUG_UART_Printf("datas = %d\n", data);
 	write_1302(0x8e, 0x00); // ȥ��д����
 	write_1302(0x80, 0);
 	write_1302(0x8e, 0x80); // ��д����
 
 	data = read_1302(0x81);
-	GPRS_Printf("datas = %d\n", data);
+	DEBUG_UART_Printf("datas = %d\n", data);
 }
 
 //DS1302

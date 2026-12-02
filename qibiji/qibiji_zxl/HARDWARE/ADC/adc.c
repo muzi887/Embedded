@@ -1,5 +1,5 @@
 #include "adc.h"
-#include "gprs_config.h"    /* GPRS_Printf, temporary debug */
+#include "gprs_config.h"    /* DEBUG_UART_Printf, temporary debug */
 
 /* ===========================================================================
  * ADC current-sense 电流感测 implementation
@@ -222,7 +222,7 @@ static void ADC_SampleSlot(void)
         {
             s_zero_avg = (uint16_t)((s_zero_sum + ZERO_SAMPLE_COUNT / 2u) /
                                     ZERO_SAMPLE_COUNT);
-            GPRS_Printf("[ADC] zero_avg=%u (%umV)\r\n",
+            DEBUG_UART_Printf("[ADC] zero_avg=%u (%umV)\r\n",
                         (unsigned)s_zero_avg,
                         (unsigned)((u32)s_zero_avg * 3300u / 4095u));
             s_ready = 1u;          

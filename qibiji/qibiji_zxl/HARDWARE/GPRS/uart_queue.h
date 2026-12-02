@@ -74,7 +74,7 @@ void UartRx_PumpFromDma(uint8_t verbose);
 /* Count of RX bytes dropped when the ring is full (0 = never truncated). */
 extern volatile uint32_t g_uartRx_dropped_bytes;
 
-/*==================== JSON helper (stage 2) ====================*/
+/*==================== JSON helper ====================*/
 /* Extract one complete JSON object; returns 0 on success (-1 if none), length via out_len. */
 int extract_json_from_string(char *buf, uint16_t buf_len,
                              char **out_start, uint16_t *out_len);
