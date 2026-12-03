@@ -18,72 +18,153 @@ TJC4827T143 是陶晶驰的 **480×272 串口屏**，屏内不是 ST7920 那种�
 
 一句话：**12864 的 ST7920 是"放映员"，每帧画面都要 MCU 亲口念给它；TJC 是"带剧本的小剧场"，MCU 只递纸条，翻页、道具、现场互动它自己完成。**
 
+### 1.1 屏内结构分工（流程图）
+
+固件各模块 + 两块存储如何协作：MCU 的指令和用户的触摸各自走哪条路、在哪汇合。
+
+```mermaid
+flowchart TB
+    subgraph FLASH["屏内 Flash（HMI 工程，下载时写入）"]
+        PG["页面定义：5 页控件树 +<br/>默认属性值 + 事件字节码"]
+        PIC["图片库（每张一个 ID）"]
+        FNT["字库 GB2312 / ASCII"]
+    end
+    subgraph RAM["屏内 RAM（运行时可改）"]
+        CT["当前页控件实例<br/>（切页时从 Flash 重载默认值）"]
+        GV["全局变量 vaCal 等<br/>（跨页保留，不随页面还原）"]
+        FB["帧缓冲 / 显存"]
+    end
+    subgraph FW["固件解释器（SoC CPU 执行）"]
+        PARSER["串口指令解析器<br/>按 FF FF FF 切帧，查控件名"]
+        PE["页面引擎<br/>page 命令 → 从 Flash 加载新页"]
+        TS["触摸采样<br/>电阻屏 ADC 扫坐标命中控件矩形"]
+        EV["事件解释器<br/>执行事件字节码"]
+        GFX["图形引擎<br/>只重绘脏区域"]
+    end
+    RX["USART3 RX（PB11）<br/>收 main.nCur.val=16、page xxx 等"]
+    TX["USART3 TX<br/>回发 W0= / W1= / W2= / PGn"]
+    GLASS["LCD 玻璃出画面"]
+
+    RX --> PARSER
+    PARSER -- "改属性（val/txt/pco/pic）" --> CT
+    PARSER -- "page 命令" --> PE
+    PE -- "加载该页默认值" --> CT
+    PE -- "页面加载事件" --> EV
+    PE -- "上报 PGn" --> TX
+    CT -- "控件值变化" --> GFX
+    GFX -- "查字模" --> FNT
+    GFX -- "取图片" --> PIC
+    GFX --> FB --> GLASS
+    TS --> EV
+    EV -- "读写" --> GV
+    EV -- "读写控件属性" --> CT
+    EV -- "printh 回发" --> TX
+```
+
+两条入口在图里一目了然：**MCU 的指令**走 RX → 解析器 → 控件实例 → 图形引擎；**人的手指**走触摸采样 → 事件解释器，解释完既回发串口（W0/W2/PGn），也可能直接改屏侧变量（vaCal）。`page` 命令由页面引擎处理——重新从 Flash 加载默认值，这正是 PGn 全量推送存在的原因；`vaCal` 在全局变量区，不随切页还原，所以 MCU 必须负责收尾复位。
+
 ## 2. 项目中的数据流（规划态，待 MCU 侧代码落盘）
 
 ### 2.1 总览
 
-```
-传感器/执行器          确认层（五道过滤，全部在 MCU 内）              对外取值接口（确认值）
-────────────          ─────────────────────────────                ─────────────────
-电流采样 ────────→  链路自检 → 零点跟踪 → 25点滑窗(500ms)  ──→  ADC_GetCurrentMa()  ─┐
-电池电压 ────────→  ADC 慢路径(500ms 才更新)               ──→  ADC_GetBatMv()      ─┤
-堵转判定 ────────→  超阈值连续 10 槽(200ms) 才置标志        ──→  ADC_PopStall()      ─┤
-限位开关 ────────→  GATEIO 连续2拍去抖 + DCMOTOR 方向锁存  ──→  GATEIO_IsOpen/CloseLimit ─┤→ TJC_PAGES_Refresh()
-编码器   ────────→  DCMOTOR 开度判据                       ──→  (kaidu 计算)         ─┤   (主循环每圈)
-4G 链路  ────────→  LINKA 引脚上/下沿独立去抖              ──→  gprs_is_ready()/rssi/iccid ┘
-校准状态 ────────→  DCMOTOR_IsCalibrating/IsCalibrated 三态 ──→ (校准行专用)          ─┘
-                                                │
-        ┌───────────────────────────────────────┤ 主循环 TJC_PAGES_Refresh()
-        │                                       ▼ 变化才发
-   USART3 TX (PB10) ──→ TJC 屏：指令解析 → 改控件属性 → 图形引擎局部重绘
-   USART3 RX (PB11) ←── TJC 屏：触摸事件 → 屏侧脚本(printh) ──→ "W0=…/W1=…/W2=…/PGn"
-                                                │
-                                                ▼
-        MCU RX 解析（tjc_uart）→ SetParam+EEPROM 落盘 / StartCalibration / 记页号+全量推该页
+```mermaid
+flowchart LR
+    subgraph SRC["传感器 / 执行器"]
+        S1["电流采样"]
+        S2["电池电压"]
+        S3["堵转判定"]
+        S4["限位开关"]
+        S5["编码器 / 4G 链路 / 校准状态"]
+    end
+    subgraph CF["确认层（五道过滤，全在 MCU 内）"]
+        C1["ADC：自检→零点跟踪→25点滑窗"]
+        C2["ADC 500ms 慢路径"]
+        C3["堵转：超阈值连续 10 槽 200ms"]
+        C4["GATEIO 2拍去抖 + DCMOTOR 锁存"]
+        C5["LINKA 上下沿独立去抖 / DCMOTOR 三态"]
+    end
+    subgraph GET["对外取值接口（确认值）"]
+        G1["ADC_GetCurrentMa / GetBatMv / PopStall"]
+        G2["GATEIO_IsOpen/CloseLimit"]
+        G3["gprs_is_ready / rssi / iccid"]
+    end
+    R["TJC_PAGES_Refresh()<br/>主循环每圈，变化才发"]
+    TX["USART3 TX（PB10）"]
+    SCR["TJC 屏：指令解析 →<br/>改控件属性 → 局部重绘"]
+    RX["USART3 RX（PB11）<br/>触摸事件 → 屏端脚本 printh<br/>发 W0= / W1= / W2= / PGn"]
+    P["MCU RX 解析（tjc_uart）"]
+    A1["SetParam + EEPROM 落盘"]
+    A2["DCMOTOR_StartCalibration"]
+    A3["记页号 + 全量推该页<br/>（不回发 page，防回环）"]
+
+    S1 --> C1 --> G1
+    S2 --> C2 --> G1
+    S3 --> C3 --> G1
+    S4 --> C4 --> G2
+    S5 --> C5 --> G3
+    G1 --> R
+    G2 --> R
+    G3 --> R
+    R --> TX --> SCR
+    SCR --> RX --> P
+    P --> A1
+    P --> A2
+    P --> A3
 ```
 
 ### 2.2 三条通路（对照 12864 的三条）
 
 **通路 A：触屏输入（新增，与物理按键并行）**
 
-```
-手指点 bCal → 屏端事件脚本 vaCal 切换 + printh "W2=1\r\n"
-  → USART3 RX → MCU 行解析 → DCMOTOR_StartCalibration()（守门条件不变）
-点 xMax → 屏弹 keypad 输入 → OK 回传 → 屏脚本发 "W0=1500\r\n"
-  → MCU SetParam(GATE_MAX) + EEPROM 落盘（钳位在 MCU 把守）→ 回发显示值
-页签点击 → 屏端 `page xxx` 翻页 → 页面加载事件发 "PGn\r\n"
-  → MCU 记页号 + 全量推送该页（不回发 page，防回环）
+```mermaid
+flowchart TD
+    T1["点 bCal"] --> T2["屏端脚本：vaCal 切换 +<br/>printh 发 W2=1"]
+    T3["点 xMax"] --> T4["屏弹 keypad 输入 →<br/>OK 回传 → W0=1500"]
+    T5["点页签"] --> T6["屏端 page xxx 翻页 →<br/>页面加载事件发 PGn"]
+    T2 --> R["USART3 RX<br/>MCU 行解析"]
+    T4 --> R
+    T6 --> R
+    R --> R1["W2：DCMOTOR_StartCalibration()<br/>守门条件不变"]
+    R --> R2["W0：SetParam(GATE_MAX) + EEPROM 落盘<br/>（钳位在 MCU 把守）→ 回发显示值"]
+    R --> R3["PGn：记页号 + 全量推该页<br/>（不回发 page，防回环）"]
+    K["物理按键 KEY_Tick<br/>（路径原样保留）"] --> P["TJC_PAGES_Process(key)<br/>SET/CANCEL 翻页、STOP 回首页、<br/>首页 UP/DOWN/STOP 控电机"]
 ```
 
 物理按键路径原样保留：KEY_Tick → LCD_PAGES_Process 换成 TJC_PAGES_Process，按键语义（SET/CANCEL 翻页、STOP 回首页、首页 UP/DOWN/STOP 控电机）不变。
 
 **通路 B：动态刷新（输出，主循环轮询）**
 
-```
-while(1): TJC_Tick()（RX 字节进缓冲）
-          …
-          TJC_PAGES_Refresh()：读确认层 Get 函数
-            ADC_GetCurrentMa()/GetBatMv()
-            GATEIO_IsOpenLimit()/IsCloseLimit()
-            gprs_get_rssi()/is_ready()/get_iccid()
-            DCMOTOR_IsCalibrating()/IsCalibrated()
-          → 与静态缓存比对，变了才 tjc_send("main.nCur.val=…")
-          → 屏只重绘脏区域
+```mermaid
+flowchart LR
+    W["while(1)"] --> T["TJC_Tick()<br/>RX 字节进缓冲"] --> R["TJC_PAGES_Refresh()<br/>读确认层 Get 函数"]
+    R -.取值.-> G["ADC_GetCurrentMa / GetBatMv<br/>GATEIO_IsOpen/CloseLimit<br/>gprs_get_rssi / is_ready / get_iccid<br/>DCMOTOR_IsCalibrating / IsCalibrated"]
+    R --> Q{"与静态缓存比对"}
+    Q -- "变了" --> S["tjc_send 发指令<br/>如 main.nCur.val=…"] --> Z["屏只重绘脏区域"]
+    Q -- "没变" --> N["不发"]
 ```
 
 关键性质：**屏上显示的值 = 确认层输出 = 记录/上送平台的值**，三方同源。12864 时代手动实现的行缓存比对和 500ms 兜底刷新，在这里退化为简单的「变化才发」比对（屏自己维持画面，不需要兜底重画；可选保留一个低频心跳证明链路活着）。
 
 **通路 C：参数与校准（双向，权威在 MCU）**
 
-```
-屏（set 页）                MCU（权威）                    EEPROM
-──────────                ──────────                    ──────
-W0=1500  ──────────────→ SetParam(GATE_MAX)+落盘 ─────────→ AT24CXX
-W1=300   ──────────────→ SetParam(STALL_010A)+落盘 ───────→ AT24CXX
-W2=1     ──────────────→ DCMOTOR_StartCalibration()
-校准中   ←────────────── set.tCal.txt="校准中"+pco=63488
-校准结束 ←────────────── txt="已校准"+pco=11886
-                          + set.bCal.txt="启动校准" + set.vaCal.val=0   ← 复位屏侧影子
+```mermaid
+flowchart LR
+    subgraph SCR["屏（set 页）"]
+        W0["W0=1500"]
+        W1["W1=300"]
+        W2["W2=1"]
+    end
+    subgraph MCU["MCU（权威）"]
+        M0["SetParam(GATE_MAX) + 落盘"]
+        M1["SetParam(STALL_010A) + 落盘"]
+        M2["DCMOTOR_StartCalibration()"]
+    end
+    EE[("AT24CXX EEPROM")]
+    T["校准回推：校准中 tCal.txt=校准中 pco=63488；<br/>结束 txt=已校准 pco=11886；<br/>并 bCal.txt=启动校准 + vaCal.val=0<br/>（复位屏侧影子）"]
+
+    W0 --> M0 --> EE
+    W1 --> M1 --> EE
+    W2 --> M2 --> T
 ```
 
 `LCD_PAGES_GetParam/SetParam` 的 RAM 参数语义原样保留（AUTO_FLAG 消费模式不变，main.c:130-133 同款逻辑迁入 TJC_PAGES）。
@@ -91,6 +172,17 @@ W2=1     ──────────────→ DCMOTOR_StartCalibration(
 ### 2.3 上电时序注意
 
 屏可能先于 MCU 就绪，`PG0` 在串口初始化完成前就到达：**收到即用、收不到按默认 main 页处理**，不影响功能。
+
+### 2.4 硬件接线（USART3 ↔ 屏串口）
+
+```
+MCU TX(PB10) ───→ 屏 RX
+MCU RX(PB11) ←─── 屏 TX     ← 交叉相接，同名不相连
+MCU GND      ───→ 屏 GND    ← 黑线，必须共地
+（如果屏由 MCU 板供电）MCU 5V ───→ 屏 5V
+```
+
+要点：TX/RX **交叉**才通（我发你收）；**GND 必须共地**——两块板各自的电平要有统一参考点，不共地则 1/0 判断错乱、通信必乱；5V 供电线只在屏由 MCU 板取电时才接，屏独立供电时只共地、不连正极。
 
 ## 3. 与 LCD12864 的对比
 

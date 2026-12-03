@@ -118,7 +118,7 @@ int main(void)
 		{
 			KEY_Tick();		
     	// LCD_BACKLIGHT_Tick(); 
-			TJC_Tick();							/* RX 字节进环形缓冲 + 行解析 + 解析行推送到 TJC_PAGES */
+			TJC_Tick();							/* RX 字节进环形缓冲 + 行解析 + 解析行推送到 TJC（SoC） */
 			ADC_Tick();
 			GATEIO_Tick();          /* sample first: limits + encoder edges */
 			DCMOTOR_Tick();         /* then consume: states/delta + run time */

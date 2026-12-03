@@ -335,7 +335,7 @@
               <MiscControls>--no-multibyte-chars</MiscControls>
               <Define>STM32F10X_HD,USE_STDPERIPH_DRIVER</Define>
               <Undefine></Undefine>
-              <IncludePath>..\USER;..\STM32F10x_FWLib\inc;..\SYSTEM\delay;..\SYSTEM\sys;..\CORE;..\HARDWARE\DEBUG_UART;..\HARDWARE\KEY;..\HARDWARE\TIMER;..\HARDWARE\LCD12864;..\HARDWARE\ADC;..\HARDWARE\DCMOTOR;..\HARDWARE\GATEIO;..\HARDWARE\GPRS;..\HARDWARE\DS1302;..\HARDWARE\EEPROM;..\HARDWARE\IIC;..\HARDWARE\WDG;..\HARDWARE\LED</IncludePath>
+              <IncludePath>..\USER;..\STM32F10x_FWLib\inc;..\SYSTEM\delay;..\SYSTEM\sys;..\CORE;..\HARDWARE\DEBUG_UART;..\HARDWARE\KEY;..\HARDWARE\TIMER;..\HARDWARE\LCD12864;..\HARDWARE\ADC;..\HARDWARE\DCMOTOR;..\HARDWARE\GATEIO;..\HARDWARE\GPRS;..\HARDWARE\DS1302;..\HARDWARE\EEPROM;..\HARDWARE\IIC;..\HARDWARE\WDG;..\HARDWARE\LED;..\HARDWARE\TJC</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -798,6 +798,26 @@
               <FileName>gprs_config_param.h</FileName>
               <FileType>5</FileType>
               <FilePath>..\HARDWARE\GPRS\gprs_config_param.h</FilePath>
+            </File>
+            <File>
+              <FileName>tjc_pages.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\HARDWARE\TJC\tjc_pages.c</FilePath>
+            </File>
+            <File>
+              <FileName>tjc_pages.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\HARDWARE\TJC\tjc_pages.h</FilePath>
+            </File>
+            <File>
+              <FileName>tjc_uart.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\HARDWARE\TJC\tjc_uart.c</FilePath>
+            </File>
+            <File>
+              <FileName>tjc_uart.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\HARDWARE\TJC\tjc_uart.h</FilePath>
             </File>
           </Files>
         </Group>

@@ -107,16 +107,16 @@ int main(void)
     }
 
     /* 升级闸判定：UPDATE_flag=1 才进 OTA 状态机，否则直接进应用 */
-    if (OTA_Info.UPDATE_flag == 1)
-    {
-        Ota_ShowConnecting();                /* 第1行「在线升级」+ 第2行「连接服务器中」 */
-        printf("OTA is running!\r\n");
-    }
-    else
-    {
-        printf("jump to a1!\r\n");
+//    if (OTA_Info.UPDATE_flag == 1)
+//    {
+//        Ota_ShowConnecting();                /* 第1行「在线升级」+ 第2行「连接服务器中」 */
+//        printf("OTA is running!\r\n");
+//    }
+//    else
+//    {
+        printf("j------------------------------------------------------------------------- r\n");
         Boot_JumpToA1((u32)(ST32_A1_SADDR)); /* 正常路径：狗不开，外设清理交给 Boot_Clear */
-    }
+//    }
 
     WDG_Init();   /* 开狗：仅 OTA 状态机运行期。跳 A1 的路径到不了这里，IWDG 由 A1 应用
                       自己的 WDG_Init 接管；若在此前开狗，每次正常跳转都要靠跳转前喂狗续命 */
@@ -173,7 +173,7 @@ int main(void)
             }
             at_wait_tick++;
             At_init();         /* 周期性发 AT；应答经环形缓冲由 gprs_rx 解析回报 */
-            delay_ms(300);
+            delay_ms(500);
             continue;
         }
 

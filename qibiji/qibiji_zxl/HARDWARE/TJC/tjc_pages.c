@@ -12,6 +12,7 @@
 #include "gprs_config.h"
 #include "app_info.h"
 #include "adc.h"
+#include "gprs_at.h"
 
 /* ----------------------------- 页面定义 ---------------------------------- */
 typedef enum

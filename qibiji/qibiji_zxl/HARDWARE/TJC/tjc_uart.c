@@ -18,18 +18,20 @@ void TJC_UART_Init(uint32_t baud)
     USART_InitTypeDef USART_InitStructure;
     NVIC_InitTypeDef  NVIC_InitStructure;
 
-    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOB | RCC_APB2Periph_AFIO, ENABLE);
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOD | RCC_APB2Periph_AFIO, ENABLE);
     RCC_APB1PeriphClockCmd(RCC_APB1Periph_USART3, ENABLE);
+    /* PD8/PD9 = USART3 完全重映射（默认在 PB10/PB11，必须显式重映射） */
+    GPIO_PinRemapConfig(GPIO_FullRemap_USART3, ENABLE);
 
-    /* PB10 = USART3_TX，复用推挽 */
-    GPIO_InitStructure.GPIO_Pin   = GPIO_Pin_10;
+    /* PD8 = USART3_TX，复用推挽 */
+    GPIO_InitStructure.GPIO_Pin   = GPIO_Pin_8;
     GPIO_InitStructure.GPIO_Speed = GPIO_Speed_50MHz;
     GPIO_InitStructure.GPIO_Mode  = GPIO_Mode_AF_PP;
-    GPIO_Init(GPIOB, &GPIO_InitStructure);
-    /* PB11 = USART3_RX，浮空输入 */
-    GPIO_InitStructure.GPIO_Pin  = GPIO_Pin_11;
+    GPIO_Init(GPIOD, &GPIO_InitStructure);
+    /* PD9 = USART3_RX，浮空输入 */
+    GPIO_InitStructure.GPIO_Pin  = GPIO_Pin_9;
     GPIO_InitStructure.GPIO_Mode = GPIO_Mode_IN_FLOATING;
-    GPIO_Init(GPIOB, &GPIO_InitStructure);
+    GPIO_Init(GPIOD, &GPIO_InitStructure);
 
     USART_DeInit(USART3);
     USART_InitStructure.USART_BaudRate            = baud;
@@ -41,8 +43,8 @@ void TJC_UART_Init(uint32_t baud)
     USART_Init(USART3, &USART_InitStructure);
 
     NVIC_InitStructure.NVIC_IRQChannel                   = USART3_IRQn;
-    NVIC_InitStructure.NVIC_IRQChannelPreemptionPriority = 2u;
-    NVIC_InitStructure.NVIC_IRQChannelSubPriority        = 2u;
+    NVIC_InitStructure.NVIC_IRQChannelPreemptionPriority = 0u;
+    NVIC_InitStructure.NVIC_IRQChannelSubPriority        = 0u;
     NVIC_InitStructure.NVIC_IRQChannelCmd                = ENABLE;
     NVIC_Init(&NVIC_InitStructure);
 
